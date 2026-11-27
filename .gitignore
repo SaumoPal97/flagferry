@@ -1,0 +1,12 @@
+# binaries
+/flagferry
+/dist/
+*.exe
+
+# demo output (contains a local API key)
+/demo/out/
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
