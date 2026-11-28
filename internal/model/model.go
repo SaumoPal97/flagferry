@@ -136,7 +136,7 @@ func Brief(f *Flag) string {
 	if f.Default.Enabled {
 		parts[0] = "ON"
 	}
-	if v := f.Default.Value; v != nil && !(v.Type == TypeString && v.Raw == "") {
+	if v := f.Default.Value; v != nil && (v.Type != TypeString || v.Raw != "") {
 		parts = append(parts, truncate(Format(v), 18))
 	}
 	if len(f.Default.Variants) > 0 {

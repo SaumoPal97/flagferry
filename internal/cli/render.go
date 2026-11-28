@@ -39,11 +39,6 @@ func styles(w io.Writer) palette {
 	}
 }
 
-func (p palette) plain() palette {
-	p.r.SetColorProfile(termenv.Ascii)
-	return p
-}
-
 // printChanges writes a change list, one per line, indented.
 func printChanges(w io.Writer, p palette, changes []diff.Change, indent string) {
 	scopeWidth := 0
@@ -65,10 +60,10 @@ func printChanges(w io.Writer, p palette, changes []diff.Change, indent string) 
 }
 
 func label(c diff.Change) string {
-	switch {
-	case c.Op == diff.Reorder:
+	switch c.Op {
+	case diff.Reorder:
 		return "segment order"
-	case c.Op == diff.Add || c.Op == diff.Remove:
+	case diff.Add, diff.Remove:
 		return c.Scope()
 	default:
 		return c.Scope() + " · " + c.Field

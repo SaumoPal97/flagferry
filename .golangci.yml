@@ -1,0 +1,46 @@
+# Mirrors the linter set used by Flagsmith's Go repositories
+# (flagsmith-go-client, flagsmith-cli).
+version: "2"
+
+run:
+  build-tags:
+    - integration
+
+linters:
+  default: none
+  enable:
+    - contextcheck
+    - errcheck
+    - godot
+    - govet
+    - ineffassign
+    - misspell
+    - staticcheck
+    - unused
+    - whitespace
+  settings:
+    misspell:
+      locale: UK
+      ignore-rules: # US spellings in library APIs and the NO_COLOR convention
+        - color
+        - center
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/SaumoPal97/flagferry
