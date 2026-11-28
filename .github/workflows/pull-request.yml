@@ -74,6 +74,9 @@ jobs:
           SKIP: golangci-lint-full,golangci-lint-fmt,golangci-lint-config-verify,go-mod-tidy
         with:
           extra-args: --all-files
+      - uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+        with:
+          extra-args: --all-files --hook-stage pre-push renovate-config-validator
 
   cross-compile:
     runs-on: ubuntu-latest
