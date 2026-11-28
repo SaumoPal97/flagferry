@@ -405,6 +405,10 @@ func (m model) openConfirm() model {
 		m.setStatus(fmt.Sprintf("✓ Already in sync: %s matches %s.", m.dstEnv().Name, m.srcEnv().Name), false)
 		return m
 	}
+	if len(plans) == 1 && plans[0].Err != nil {
+		m.setStatus("✗ "+plans[0].Err.Error()+".", true)
+		return m
+	}
 	m.plans, m.planScroll, m.mode = plans, 0, modeConfirm
 	m.confirmTitle = fmt.Sprintf("Promote %d flag(s) from %s to %s?", writes, m.srcEnv().Name, m.dstEnv().Name)
 	m.doneMsg = ""
@@ -421,6 +425,10 @@ func (m model) openToggle() model {
 	cur := m.w.Flag(dst, f)
 	if cur == nil {
 		m.setStatus(fmt.Sprintf("%s is not loaded for %s; press r to reload.", f, dst.Name), true)
+		return m
+	}
+	if p := promote.To(m.w, cur, "your edit", dst); p.Err != nil {
+		m.setStatus("✗ "+p.Err.Error()+".", true)
 		return m
 	}
 	desired := *cur
@@ -443,6 +451,10 @@ func (m model) openEdit() model {
 	cur := m.w.Flag(m.dstEnv(), f)
 	if cur == nil {
 		m.setStatus(fmt.Sprintf("%s is not loaded for %s; press r to reload.", f, m.dstEnv().Name), true)
+		return m
+	}
+	if p := promote.To(m.w, cur, "your edit", m.dstEnv()); p.Err != nil {
+		m.setStatus("✗ "+p.Err.Error()+".", true)
 		return m
 	}
 	in := textinput.New()

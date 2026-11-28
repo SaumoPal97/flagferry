@@ -465,3 +465,65 @@ func TestVersionIsPrinted(t *testing.T) {
 		t.Errorf("exit %d, stdout %q", code, stdout.String())
 	}
 }
+
+func TestDiffMarksFlagsThatAreInAnExperiment(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+
+	// When
+	grid := flagferry(t, srv, "diff")
+	detail := flagferry(t, srv, "diff", "pricing_page_experiment")
+	asJSON := flagferry(t, srv, "diff", "pricing_page_experiment", "--json")
+
+	// Then
+	for _, want := range []string{"⚗ experiment", "⚗ = an experiment is running on the flag there."} {
+		if !strings.Contains(grid.stdout, want) {
+			t.Errorf("grid is missing %q:\n%s", want, grid.stdout)
+		}
+	}
+	if want := `⚗ Staging is running the experiment "Annual or monthly first" on this flag.`; !strings.Contains(detail.stdout, want) {
+		t.Errorf("detail is missing %q:\n%s", want, detail.stdout)
+	}
+	if strings.Contains(detail.stdout, "segment-") {
+		t.Errorf("the experiment's rollout override must not show as a difference:\n%s", detail.stdout)
+	}
+	if !strings.Contains(asJSON.stdout, `"experiment": "Annual or monthly first"`) {
+		t.Errorf("JSON is missing the experiment:\n%s", asJSON.stdout)
+	}
+}
+
+func TestPromoteRefusesAFlagInAnExperiment(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+
+	// When
+	into := flagferry(t, srv, "promote", "pricing_page_experiment", "--to", "Staging", "--yes")
+	out := flagferry(t, srv, "promote", "pricing_page_experiment", "--from", "Staging", "--to", "Production", "--yes")
+
+	// Then
+	if into.code != ExitError || !strings.Contains(into.stdout, "spoil the results") {
+		t.Errorf("into Staging: exit %d\n%s", into.code, into.stdout)
+	}
+	if out.code != ExitError || !strings.Contains(out.stdout, "then promote the winner") {
+		t.Errorf("out of Staging: exit %d\n%s", out.code, out.stdout)
+	}
+	if srv.Puts() != 0 {
+		t.Errorf("%d writes, want none", srv.Puts())
+	}
+}
+
+func TestExportNotesAFlagInAnExperiment(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+
+	// When
+	got := flagferry(t, srv, "export", "--env", "Staging", "pricing_page_experiment")
+
+	// Then
+	if got.code != ExitOK || !strings.Contains(got.stderr, `Note: pricing_page_experiment is in the experiment "Annual or monthly first" in Staging`) {
+		t.Errorf("exit %d, stderr: %s", got.code, got.stderr)
+	}
+}

@@ -22,8 +22,15 @@ import (
 // pricing_page_experiment, search_results_limit.
 func opened(t *testing.T) (model, *flagsmithtest.Server, string) {
 	t.Helper()
+	return openedWith(t, func(*flagsmithtest.Server) {})
+}
+
+// openedWith is opened, after setting up the fake Flagsmith first.
+func openedWith(t *testing.T, setup func(*flagsmithtest.Server)) (model, *flagsmithtest.Server, string) {
+	t.Helper()
 	lipgloss.SetColorProfile(termenv.Ascii)
 	srv := flagsmithtest.New(t)
+	setup(srv)
 	backups := t.TempDir()
 	open := func(ctx context.Context) (*workspace.Workspace, error) {
 		client, err := flagsmith.New(srv.URL, flagsmithtest.Key)
@@ -445,5 +452,34 @@ func TestEscCancelsAnEditAndKeysAreTypedNotObeyed(t *testing.T) {
 	}
 	if cancelled.mode != modeGrid || cancelled.status != "Edit cancelled. Nothing was written." || srv.Puts() != 0 {
 		t.Errorf("mode %d, status %q, %d writes", cancelled.mode, cancelled.status, srv.Puts())
+	}
+}
+
+func TestAFlagInAnExperimentIsMarkedAndLeftAlone(t *testing.T) {
+	// Given Staging, the target, runs an experiment on pricing_page_experiment
+	m, srv, _ := openedWith(t, func(srv *flagsmithtest.Server) {
+		srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+	})
+	m = press(m, "down", "down")
+
+	// Then the cell and the detail pane say so
+	view := m.View()
+	for _, want := range []string{"⚗ ON", `⚗ Staging is running the experiment "Annual or monthly first" on this flag.`} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view is missing %q:\n%s", want, view)
+		}
+	}
+
+	for _, key := range []string{"p", "t", "e"} {
+		// When
+		m = press(m, key)
+
+		// Then
+		if m.mode != modeGrid || !strings.Contains(m.status, "spoil the results") {
+			t.Errorf("%s: mode %d, status %q", key, m.mode, m.status)
+		}
+	}
+	if srv.Puts() != 0 {
+		t.Errorf("%d writes, want none", srv.Puts())
 	}
 }

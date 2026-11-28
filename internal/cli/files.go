@@ -42,6 +42,9 @@ apply anywhere with 'flagferry import'.`,
 			var flags []*model.Flag
 			for _, f := range features {
 				flags = append(flags, w.Flag(e, f))
+				if exp, ok := w.Experiment(e, f); ok {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s is in the experiment %q in %s, so the file holds the experiment's split, not the flag's own.\n", f, exp.Name, e.Name)
+				}
 			}
 			data, err := manifest.Marshal(manifest.FromFlags(w.Catalog.Project.Name, e.Name, flags, time.Now()))
 			if err != nil {

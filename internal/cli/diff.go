@@ -113,12 +113,16 @@ type flagReport struct {
 	Feature string         `json:"feature"`
 	InSync  bool           `json:"in_sync"`
 	Targets []targetReport `json:"targets"`
+	// SourceExperiment names the experiment running on the flag in the source.
+	SourceExperiment string `json:"source_experiment,omitempty"`
 }
 
 type targetReport struct {
 	Environment string        `json:"environment"`
 	Changes     []diff.Change `json:"-"`
 	ChangesJSON []changeJSON  `json:"changes"`
+	// Experiment names the experiment running on the flag in this environment.
+	Experiment string `json:"experiment,omitempty"`
 }
 
 type changeJSON struct {
@@ -137,12 +141,12 @@ func buildReport(w *workspace.Workspace, features []string, ref flagsmith.Enviro
 		r.Environments = append(r.Environments, e.Name)
 	}
 	for _, name := range features {
-		fr := flagReport{Feature: name, InSync: true}
+		fr := flagReport{Feature: name, InSync: true, SourceExperiment: experimentName(w, ref, name)}
 		source := w.Flag(ref, name)
 		for _, t := range targets {
 			// Changes needed in the target to match the source.
 			cs := diff.Compare(w.Flag(t, name), source)
-			tr := targetReport{Environment: t.Name, Changes: cs, ChangesJSON: []changeJSON{}}
+			tr := targetReport{Environment: t.Name, Changes: cs, ChangesJSON: []changeJSON{}, Experiment: experimentName(w, t, name)}
 			for _, c := range cs {
 				tr.ChangesJSON = append(tr.ChangesJSON, changeJSON{Op: opNames[c.Op], Segment: c.Segment, Field: c.Field, From: c.From, To: c.To})
 			}
@@ -158,6 +162,14 @@ func buildReport(w *workspace.Workspace, features []string, ref flagsmith.Enviro
 	}
 	return r
 }
+
+func experimentName(w *workspace.Workspace, env flagsmith.Environment, feature string) string {
+	e, _ := w.Experiment(env, feature)
+	return e.Name
+}
+
+// experimentMark tags a grid cell whose flag is in an experiment.
+const experimentMark = "  ⚗ experiment"
 
 func printGrid(out io.Writer, p palette, w *workspace.Workspace, r report, onlyDrift bool) {
 	envs := append([]flagsmith.Environment{mustEnv(w, r.Source)}, func() (es []flagsmith.Environment) {
@@ -181,6 +193,7 @@ func printGrid(out io.Writer, p palette, w *workspace.Workspace, r report, onlyD
 		styles []lipgloss.Style
 	}
 	var rows []row
+	experiments := false
 	for _, fr := range r.Flags {
 		if onlyDrift && fr.InSync {
 			continue
@@ -193,7 +206,12 @@ func printGrid(out io.Writer, p palette, w *workspace.Workspace, r report, onlyD
 			rw.cells = append(rw.cells, "⚠", fr.Feature)
 			rw.styles = append(rw.styles, p.warn, p.bold)
 		}
-		rw.cells = append(rw.cells, cell(w.Flag(envs[0], fr.Feature)))
+		text := cell(w.Flag(envs[0], fr.Feature))
+		if fr.SourceExperiment != "" {
+			text += experimentMark
+			experiments = true
+		}
+		rw.cells = append(rw.cells, text)
 		rw.styles = append(rw.styles, p.hl)
 		for i, t := range fr.Targets {
 			text := cell(w.Flag(envs[i+1], fr.Feature))
@@ -201,6 +219,10 @@ func printGrid(out io.Writer, p palette, w *workspace.Workspace, r report, onlyD
 			if len(t.Changes) > 0 {
 				text += fmt.Sprintf("  ≠%d", len(t.Changes))
 				style = p.warn
+			}
+			if t.Experiment != "" {
+				text += experimentMark
+				experiments = true
 			}
 			rw.cells = append(rw.cells, text)
 			rw.styles = append(rw.styles, style)
@@ -237,6 +259,9 @@ func printGrid(out io.Writer, p palette, w *workspace.Workspace, r report, onlyD
 	if r.Drifted > 0 {
 		fmt.Fprintln(out, p.dim.Render("  ≠n = n differences. See them: flagferry diff <flag>   Fix them: flagferry promote <flag> --to <env>"))
 	}
+	if experiments {
+		fmt.Fprintln(out, p.dim.Render("  ⚗ = an experiment is running on the flag there. flagferry won't promote it until the experiment ends."))
+	}
 }
 
 func printDetail(out io.Writer, p palette, r report) {
@@ -246,7 +271,13 @@ func printDetail(out io.Writer, p palette, r report) {
 			continue
 		}
 		fmt.Fprintf(out, "%s %s\n", p.warn.Render("⚠"), p.bold.Render(fr.Feature))
+		if fr.SourceExperiment != "" {
+			fmt.Fprintf(out, "  %s\n", p.dim.Render(fmt.Sprintf("⚗ %s is running the experiment %q on this flag.", r.Source, fr.SourceExperiment)))
+		}
 		for _, t := range fr.Targets {
+			if t.Experiment != "" {
+				fmt.Fprintf(out, "  %s\n", p.dim.Render(fmt.Sprintf("⚗ %s is running the experiment %q on this flag.", t.Environment, t.Experiment)))
+			}
 			if len(t.Changes) == 0 {
 				fmt.Fprintf(out, "  %s → %s  %s\n", r.Source, t.Environment, p.good.Render("in sync"))
 				continue

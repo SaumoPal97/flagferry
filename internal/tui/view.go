@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/SaumoPal97/flagferry/internal/diff"
+	"github.com/SaumoPal97/flagferry/internal/flagsmith"
 	fm "github.com/SaumoPal97/flagferry/internal/model"
 )
 
@@ -184,20 +185,22 @@ func (m model) gridLines() []string {
 		for i, e := range m.envs {
 			text := fm.Brief(m.w.Flag(e, f))
 			var style lipgloss.Style
-			if i == m.src {
+			_, inExperiment := m.w.Experiment(e, f)
+			switch {
+			case inExperiment:
+				text = "⚗ " + text
+				style = sMark
+			case i == m.src:
+				text = "  " + text
 				style = sAccent
-			} else if n := len(m.changes(e, f)); n > 0 {
+			case len(m.changes(e, f)) > 0:
 				text = "≠ " + text
 				style = sWarn
-			} else {
+			default:
 				text = "= " + text
 				style = sDim
 			}
-			if i != m.src {
-				text = pad(text, envW)
-			} else {
-				text = pad("  "+text, envW)
-			}
+			text = pad(text, envW)
 			if selected && i == m.dst {
 				style = style.Background(cSelBg).Bold(true)
 			}
@@ -228,6 +231,13 @@ func (m model) detailLines() []string {
 	out := []string{title, ""}
 	out = append(out, sAccent.Render(pad(src.Name, 12))+" "+describeFlag(m.w.Flag(src, f)))
 	out = append(out, sDim.Render(pad(dst.Name, 12))+" "+describeFlag(m.w.Flag(dst, f)))
+	for _, e := range []flagsmith.Environment{src, dst} {
+		if exp, ok := m.w.Experiment(e, f); ok {
+			out = append(out, "", sMark.Render(fmt.Sprintf("⚗ %s is running the experiment %q on this flag.", e.Name, exp.Name))+
+				sDim.Render(" flagferry won't change it until the experiment ends."))
+			return out
+		}
+	}
 	if len(cs) > 0 {
 		out = append(out, "", sDim.Render("To match, "+dst.Name+" needs:"))
 		out = append(out, changeLines(cs, "  ")...)
@@ -373,6 +383,7 @@ func (m model) viewHelp() string {
 		b.WriteString("  " + sKey.Render(pad(r[0], 10)) + "  " + r[1] + "\n")
 	}
 	b.WriteString("\n" + sDim.Render(`Cells: ★ source · "= …" same as source · "≠ …" differs (yellow).
+"⚗ …" an experiment is running on the flag there: flagferry leaves it alone.
 Promoting copies on/off, value, A/B weights and every segment override,
 in one atomic write per flag, then reads it back to verify.
 Before writing, the target's current state is saved to ~/.flagferry/backups
