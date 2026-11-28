@@ -1,6 +1,258 @@
 # flagferry
 
-Diff and promote Flagsmith feature flags between environments — including
-segment overrides and A/B weights — from your terminal.
+**Diff and promote Flagsmith feature flags between environments, segment overrides and A/B weights included.**
 
-> Work in progress. See [docs/PLAN.md](docs/PLAN.md).
+You configure a flag carefully in Development: on for beta testers, a different
+value for users in India, a 34/33/33 A/B split. Now you need the *same*
+configuration in Staging, then Production. In Flagsmith today that means
+re-creating every override by hand, in every environment, and hoping you didn't
+miss one.
+
+flagferry shows you exactly where your environments disagree and copies a
+flag's full configuration from one environment to another, with a preview,
+an atomic write, verification and one-command undo. It's built for
+**self-hosted Flagsmith** and works with Flagsmith Cloud too.
+
+```
+   FLAG                     DEVELOPMENT (source)     STAGING               PRODUCTION
+⚠  checkout_button_color    ON "green"               ON "green"            ON "blue"  ≠1
+✓  dark_mode                ON                       ON                    ON
+⚠  holiday_sale_banner      OFF                      OFF                   ON "Flat 50% off tod… +1 seg  ≠3
+⚠  new_checkout             ON "v2" +3 seg           ON "v2" +1 seg  ≠2    OFF "v1"  ≠5
+⚠  pricing_page_experiment  ON "control" A/B +1 seg  ON "control" A/B  ≠3  OFF "control" A/B  ≠4
+⚠  recommendations_v2       ON +1 seg                ON +1 seg             OFF  ≠2
+
+⚠ 6 of 9 flags differ from Development.
+```
+
+```
+$ flagferry promote new_checkout --from Development --to Production
+
+● new_checkout  Development → Production, 5 changes
+    ~ default · enabled       off → on
+    ~ default · value         "v1" → "v2"
+    + segment internal_staff  add  on "v2-debug"
+    + segment beta_testers    add  on "v2"
+    + segment india           add  on "v2-upi-first"
+
+Apply 1 flag to Production? [y/N] y
+Backup of the previous state: ~/.flagferry/backups/20261128-101500-demo-shop-production.yaml
+✓ new_checkout  updated in Production and verified
+Undo with: flagferry import ~/.flagferry/backups/20261128-101500-demo-shop-production.yaml --env "Production"
+```
+
+## Why this exists
+
+Moving a flag's configuration between environments is one of the longest-standing
+requests in Flagsmith's tracker:
+
+- [Flagsmith#542](https://github.com/Flagsmith/flagsmith/issues/542): *Compare environments: apply feature(s) from one environment to another* (open since 2021)
+- [Flagsmith#7072](https://github.com/Flagsmith/flagsmith/issues/7072): *Export/import single feature configurations for cross-environment migration* ("our developers are seriously struggling")
+- [Flagsmith#1472](https://github.com/Flagsmith/flagsmith/issues/1472): *Sync segment overrides across all environments*
+
+What exists today (checked against Flagsmith 2.295 and flagsmith-cli 2.0):
+
+| | Compare | Apply to an existing env | Segment overrides |
+|---|---|---|---|
+| Dashboard "Compare environments" | ✓ | ✗ | view only |
+| `flagsmith environment clone` | ✗ | ✗ (creates a *new* env) | ✓ |
+| Feature export / import | ✗ | ✓ | ✗ (skipped) |
+| Release Pipelines | n/a | ✓ | Enterprise only |
+| **flagferry** | ✓ | ✓ | ✓ |
+
+## Quick start: try it in 2 minutes
+
+Needs Docker and Go 1.27+.
+
+```sh
+git clone https://github.com/SaumoPal97/flagferry && cd flagferry
+
+# 1. Self-hosted Flagsmith + a "Demo Shop" project whose environments have drifted apart
+make demo                     # = docker compose -f demo/docker-compose.yml up -d (+ waits for the seed)
+
+# 2. Build and point flagferry at it (the seed wrote an Admin API key for you)
+make build
+set -a; source demo/out/flagferry.env; set +a
+
+# 3. Look around
+./flagferry                   # interactive view
+./flagferry diff              # the grid above
+./flagferry diff new_checkout # change by change
+```
+
+The Flagsmith dashboard is at <http://localhost:8000> (`demo@flagferry.dev` /
+`Ferry-Demo-2026!`). Open it next to flagferry to watch promotions land.
+`make demo-reset` puts the demo data back into its drifted state, and
+`make demo-down` removes it.
+
+## Use it with your own Flagsmith
+
+```sh
+go install github.com/SaumoPal97/flagferry@latest
+
+export FLAGSMITH_API_URL=https://flagsmith.your-company.com   # default http://localhost:8000
+export FLAGSMITH_API_KEY=…   # Organisation settings → API Keys → create an Admin key
+flagferry --project "My Project"
+```
+
+The variable names are the same ones the official Flagsmith CLI uses. Requires
+**Flagsmith 2.263 or newer** (self-hosted or Cloud).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `flagferry` / `flagferry ui` | Interactive grid. Pick source and target, see the differences, mark flags, promote. |
+| `flagferry diff [flag…]` | Grid of every flag in every environment, or a change-by-change list for the named flags. `--from`, `--to`, `--json`, `--only-drift`, `--fail-on-drift` |
+| `flagferry promote <flag…> --to <env>` | Copy flags' full configuration. `--from` defaults to the environment created just before `--to`. `--all` promotes every flag that differs. `--dry-run`, `--yes` |
+| `flagferry export --env <env> [flag…]` | Save flags to a YAML manifest (`-o file`). |
+| `flagferry import <file> --env <env>` | Make an environment match a manifest. Also restores backups. |
+| `flagferry check <file> --env <env>` | Exit 1 if the environment drifted from the manifest (for CI). |
+
+Global flags: `--project/-p`, `--envs/-e Development,Staging` (choose and order
+columns), `--api-url`, `--api-key`, `--no-color`.
+
+Exit codes: `0` ok · `1` drift found (`--fail-on-drift`, `check`) · `2` error.
+
+### Interactive view
+
+| Key | |
+|---|---|
+| `↑ ↓` | move between flags |
+| `← →` | choose the target environment (highlighted column) |
+| `s` | make the target column the source (★). Every cell is compared with it |
+| `space` / `a` | mark a flag / mark every flag that differs in the target |
+| `p` | promote marked flags (or the current one): preview, then `y` to apply |
+| `f` | show only flags that differ somewhere |
+| `r` / `?` / `q` | reload / help / quit |
+
+Cells read `= …` when they match the source and a yellow `≠ …` when they don't.
+The panel underneath shows both states and the exact changes the target needs.
+
+## How it works
+
+```
+┌────────────┐  Admin API (Api-Key)  ┌───────────────────────────────┐
+│ flagferry  │ ────────────────────▶ │ Flagsmith (self-hosted)       │
+│  diff      │  list projects, envs, │  /api/v1/…  features,         │
+│  promote   │  features, segments   │             segments, envs    │
+│  ui        │                       │  /api/__future__/environments/│
+│  import    │  GET  flag (all of it)│     {env}/features/{id}/      │
+│  check     │  PUT  flag (replace)  │  one transaction per flag     │
+└────────────┘                       └───────────────────────────────┘
+```
+
+1. **Load.** For the chosen project, flagferry lists environments, features and
+   segments, then reads every flag in every environment (in parallel) through
+   Flagsmith's flag endpoint `GET /api/__future__/environments/{env}/features/{id}/`,
+   which returns the environment default *and* every segment override with its
+   priority and A/B weights in one response.
+2. **Normalise.** Each flag becomes an ID-free model: segments and variants by
+   *name*, overrides in evaluation order. That makes environments, other projects
+   and YAML files directly comparable.
+3. **Diff.** For each flag: on/off, value (type-aware: `"50"` ≠ `50`), variant
+   weights, overrides added or removed, and priority re-ordering.
+4. **Promote**, for each flag:
+   - **preview** the exact changes and ask (non-interactive runs must pass `--yes`)
+   - **back up** the target's current state to `~/.flagferry/backups/*.yaml`
+   - **stale check:** re-read the target and refuse if someone changed it since the preview
+   - **atomic write:** one `PUT` that replaces the flag (default + overrides) inside a
+     single database transaction. Overrides that shouldn't exist are removed. It
+     works with both v1 and v2 feature versioning.
+   - **verify:** read the flag back and diff it against what was intended
+5. **Undo** is just `flagferry import <backup> --env <env>`: backups are manifests.
+
+### How Flagsmith is used
+
+- **Self-hosted Flagsmith** (`demo/docker-compose.yml`, Flagsmith 2.295.2 + Postgres)
+  is both the development target and the demo. A seed script uses Flagsmith's own
+  APIs to create a user, organisation, project, three environments, four segments,
+  nine features (standard, multivariate and typed values) and an Admin API key.
+- The **Admin API** (`Api-Key` auth with an organisation key) lists projects,
+  environments, features (with multivariate options) and segments.
+- The **flag API** (`/api/__future__/…/features/{id}/`) is the core: `GET` to read a
+  flag's whole configuration, `PUT` to replace it atomically. flagferry relies on
+  its replace semantics, its transaction and its handling of versioned environments.
+- Behaviour was verified against a live instance, including the API's edge cases
+  (variants must be *omitted* on standard flags, `null` clears a value, priorities
+  aren't renumbered).
+
+## Flags as code (CI)
+
+```sh
+flagferry export --env Production -o flags/production.yaml   # commit this
+flagferry check flags/production.yaml --env Production       # in CI: exit 1 on drift
+flagferry diff --from Staging --to Production --fail-on-drift
+```
+
+See [`examples/flag-drift-check.yml`](examples/flag-drift-check.yml) for a GitHub
+Actions workflow. A manifest looks like this:
+
+```yaml
+version: 1
+project: Demo Shop
+environment: Development
+flags:
+  - feature: new_checkout
+    enabled: true
+    value: v2
+    segments:                # in priority order, the first match wins
+      - segment: internal_staff
+        enabled: true
+        value: v2-debug
+      - segment: beta_testers
+        enabled: true
+        value: v2
+  - feature: pricing_page_experiment
+    enabled: true
+    value: control
+    variants:
+      annual_first: 34
+      monthly_first: 33
+  - feature: search_results_limit
+    enabled: true
+    value: 50                # integer; "50" would be a string
+```
+
+Manifests are matched by **name**, so a file exported from one project can be
+applied to another project with the same feature, segment and variant names.
+
+## Limitations
+
+- **Identity overrides** (per-user values) are deliberately not copied.
+- Environments with **change requests** enabled are refused by the API, so make the
+  change through a change request instead.
+- flagferry doesn't create missing features, segments or variants in a target
+  project. It reports them by name instead.
+- Segment rules themselves are project-level and shared by every environment, so
+  only *overrides* need promoting.
+
+## Development
+
+```sh
+make test     # unit tests (fake Flagsmith servers)
+make e2e      # end-to-end against the dockerised self-hosted Flagsmith
+make vet
+```
+
+```
+main.go                  entrypoint
+internal/flagsmith       Admin API + flag API client
+internal/model           name-based flag model
+internal/workspace       loads a project; name ⇄ id catalog
+internal/diff            change-by-change comparison
+internal/promote         plan → stale check → atomic write → verify; backups
+internal/manifest        YAML format
+internal/cli             cobra commands
+internal/tui             Bubble Tea interactive view
+demo/                    docker-compose + seed for self-hosted Flagsmith
+scripts/e2e.sh           end-to-end test
+```
+
+**Apple Silicon:** the demo uses the `linux/amd64` Flagsmith image by default,
+because the arm64 image crashes with `SIGILL` on some Docker VMs. If yours works
+natively, set `FLAGSMITH_PLATFORM=linux/arm64` for a faster stack.
+
+## License
+
+MIT

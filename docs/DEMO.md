@@ -1,0 +1,56 @@
+# Demo video script (about 2½ minutes)
+
+Before recording:
+
+```sh
+make demo-reset                          # fresh drifted data
+make build && set -a && source demo/out/flagferry.env && set +a
+```
+
+Have two windows side by side: a terminal (≥ 120 columns) and the Flagsmith
+dashboard at http://localhost:8000 (`demo@flagferry.dev` / `Ferry-Demo-2026!`),
+opened on **Demo Shop → Production → new_checkout → Segment overrides**.
+
+## 1. The problem (0:00–0:30)
+
+- In the dashboard, show `new_checkout` in **Development**: three segment overrides
+  (internal_staff, beta_testers, india) with different values.
+- Switch to **Production**: off, no overrides.
+- Say: *"Getting this exact setup into Production means recreating every override
+  by hand. That's Flagsmith issue #542, open since 2021."* Flash the issue page.
+
+## 2. Self-hosted in one command (0:30–0:45)
+
+- `make demo`: "This is self-hosted Flagsmith with a seeded project whose three
+  environments have drifted apart. Anyone can reproduce this."
+
+## 3. See the drift (0:45–1:15)
+
+- `./flagferry` opens the grid. Point at ★ Development (source), the yellow `≠` cells
+  and the header "6 of 9 flags differ".
+- Arrow down to `new_checkout`, right to **Production**. The panel shows the five
+  exact differences.
+
+## 4. Promote safely (1:15–1:50)
+
+- Press `a` to mark everything that differs in Production, then `p`.
+- Scroll the preview and stop at `holiday_sale_banner`: *"The preview shows this would
+  **remove** a hotfix someone made directly in Production. Good thing we looked."*
+- `n` to cancel, `space` to unmark `holiday_sale_banner`, `p`, then `y`.
+- Status line: "✓ Promoted 5 flag(s) to Production and verified. Undo: …"
+- Refresh the dashboard: the segment overrides are there.
+
+## 5. Go the other way (1:50–2:05)
+
+- Move to the Production column and press `s` (Production becomes the source), then
+  go to `holiday_sale_banner` → Development and `p`, `y`: the hotfix is back-ported.
+
+## 6. Undo, Git and CI (2:05–2:30)
+
+- Paste the undo command from the status line: Production is back as it was.
+- `./flagferry export --env Production -o flags.yaml && ./flagferry check flags.yaml --env Production`
+- *"Commit that file and `flagferry check` fails CI when Production drifts."*
+  Show `examples/flag-drift-check.yml`.
+
+Close: *"flagferry: open source, built on Flagsmith's own flag API, works with any
+self-hosted Flagsmith 2.263+."*
