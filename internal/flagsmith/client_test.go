@@ -22,7 +22,7 @@ func newTestClient(t *testing.T, h http.HandlerFunc) *Client {
 	return c
 }
 
-func TestNormalizeBaseURL(t *testing.T) {
+func TestFlagsmithURLsAreReducedToTheInstanceRoot(t *testing.T) {
 	cases := map[string]string{
 		"":                                 "http://localhost:8000",
 		"http://localhost:8000/":           "http://localhost:8000",
@@ -30,7 +30,10 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"https://x.dev/flagsmith/api/v1/":  "https://x.dev/flagsmith",
 	}
 	for in, want := range cases {
+		// Given / When
 		u, err := NormalizeBaseURL(in)
+
+		// Then
 		if err != nil {
 			t.Fatalf("%q: %v", in, err)
 		}
@@ -38,12 +41,13 @@ func TestNormalizeBaseURL(t *testing.T) {
 			t.Errorf("NormalizeBaseURL(%q) = %q, want %q", in, u, want)
 		}
 	}
-	if _, err := NormalizeBaseURL("not a url"); err == nil {
+	if _, err := NormalizeBaseURL("not a url"); err == nil { // Given / When / Then
 		t.Error("expected error for invalid URL")
 	}
 }
 
-func TestAuthHeaderAndPagination(t *testing.T) {
+func TestListsFollowEveryPageOnTheConfiguredHost(t *testing.T) {
+	// Given
 	var host string
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Api-Key secret" {
@@ -62,7 +66,11 @@ func TestAuthHeaderAndPagination(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"next": nil, "results": []Feature{{ID: 2, Name: "b"}}})
 		}
 	})
+
+	// When
 	got, err := c.ListFeatures(context.Background(), 1)
+
+	// Then
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,17 +82,23 @@ func TestAuthHeaderAndPagination(t *testing.T) {
 	}
 }
 
-func TestPlainArrayList(t *testing.T) {
+func TestUnpaginatedListsAreRead(t *testing.T) {
+	// Given
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`[{"id":3,"name":"Demo","organisation":1}]`))
 	})
+
+	// When
 	got, err := c.ListProjects(context.Background())
+
+	// Then
 	if err != nil || len(got) != 1 || got[0].Name != "Demo" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
 
-func TestReplaceFlagBody(t *testing.T) {
+func TestWritesSendTheShapeTheFlagAPIExpects(t *testing.T) {
+	// Given
 	var body map[string]any
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut || r.URL.Path != "/api/__future__/environments/ENV/features/7/" {
@@ -94,9 +108,13 @@ func TestReplaceFlagBody(t *testing.T) {
 		json.Unmarshal(data, &body)
 		w.Write(data)
 	})
+
+	// When
 	_, err := c.ReplaceFlag(context.Background(), "ENV", 7, &Flag{
 		EnvironmentDefault: FlagState{Enabled: true},
 	})
+
+	// Then
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +130,8 @@ func TestReplaceFlagBody(t *testing.T) {
 	}
 }
 
-func TestErrorMessages(t *testing.T) {
+func TestServerErrorsAreExplained(t *testing.T) {
+	// Given
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/features/1/"):
@@ -125,22 +144,29 @@ func TestErrorMessages(t *testing.T) {
 			w.WriteHeader(401)
 		}
 	})
-	_, err := c.GetFlag(context.Background(), "ENV", 1)
-	if err == nil || !strings.Contains(err.Error(), "environment_default.variants: Feature is not multivariate.") {
+
+	// When
+	_, invalid := c.GetFlag(context.Background(), "ENV", 1)
+	_, missing := c.GetFlag(context.Background(), "ENV", 2)
+	_, unauthorised := c.ListProjects(context.Background())
+
+	// Then
+	if err := invalid; err == nil || !strings.Contains(err.Error(), "environment_default.variants: Feature is not multivariate.") {
 		t.Errorf("400 error = %v", err)
 	}
-	_, err = c.GetFlag(context.Background(), "ENV", 2)
-	if err == nil || !strings.Contains(err.Error(), "2.263") || !IsNotFound(err) {
+	if err := missing; err == nil || !strings.Contains(err.Error(), "2.263") || !IsNotFound(err) {
 		t.Errorf("404 error = %v", err)
 	}
-	_, err = c.ListProjects(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "Admin API key") {
+	if err := unauthorised; err == nil || !strings.Contains(err.Error(), "Admin API key") {
 		t.Errorf("401 error = %v", err)
 	}
 }
 
-func TestMVOptionLabel(t *testing.T) {
+func TestVariantsAreNamedByKeyThenValue(t *testing.T) {
+	// Given
 	s, k, empty := "annual_first", "annual", ""
+
+	// When / Then
 	if got := (MVOption{StringValue: &s}).Label(); got != "annual_first" {
 		t.Error(got)
 	}

@@ -2,161 +2,304 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"errors"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
+	"github.com/SaumoPal97/flagferry/internal/flagsmithtest"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
 
-// fake serves the __future__ flag API from memory.
-type fake struct {
-	mu    sync.Mutex
-	flags map[string]*flagsmith.Flag
-}
-
-func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	p := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	key := p[3] + "/" + p[5]
-	if r.Method == http.MethodPut {
-		var body flagsmith.Flag
-		json.NewDecoder(r.Body).Decode(&body)
-		f.flags[key] = &body
-	}
-	json.NewEncoder(w).Encode(f.flags[key])
-}
-
-func val(s string) *flagsmith.FlagValue { return &flagsmith.FlagValue{Type: "string", Value: s} }
-
-func loadedModel(t *testing.T) model {
+// opened is the interactive view after it has loaded the fake Demo Shop.
+// Features are listed alphabetically: dark_mode, new_checkout,
+// pricing_page_experiment, search_results_limit.
+func opened(t *testing.T) (model, *flagsmithtest.Server, string) {
 	t.Helper()
 	lipgloss.SetColorProfile(termenv.Ascii)
-	srv := httptest.NewServer(&fake{flags: map[string]*flagsmith.Flag{
-		"DEV/1": {EnvironmentDefault: flagsmith.FlagState{Enabled: true, Value: val("v2")}, SegmentOverrides: []flagsmith.SegmentOverride{{Segment: flagsmith.SegmentRef{ID: 1}, FlagState: flagsmith.FlagState{Enabled: true}}}},
-		"STG/1": {EnvironmentDefault: flagsmith.FlagState{Enabled: true, Value: val("v2")}, SegmentOverrides: []flagsmith.SegmentOverride{{Segment: flagsmith.SegmentRef{ID: 1}, FlagState: flagsmith.FlagState{Enabled: true}}}},
-		"PRD/1": {EnvironmentDefault: flagsmith.FlagState{Enabled: false, Value: val("v1")}, SegmentOverrides: []flagsmith.SegmentOverride{}},
-		"DEV/2": {EnvironmentDefault: flagsmith.FlagState{Enabled: true}, SegmentOverrides: []flagsmith.SegmentOverride{}},
-		"STG/2": {EnvironmentDefault: flagsmith.FlagState{Enabled: true}, SegmentOverrides: []flagsmith.SegmentOverride{}},
-		"PRD/2": {EnvironmentDefault: flagsmith.FlagState{Enabled: true}, SegmentOverrides: []flagsmith.SegmentOverride{}},
-	}})
-	t.Cleanup(srv.Close)
-	client, _ := flagsmith.New(srv.URL, "key")
-	envs := []flagsmith.Environment{{ID: 1, Name: "Development", APIKey: "DEV"}, {ID: 2, Name: "Staging", APIKey: "STG"}, {ID: 3, Name: "Production", APIKey: "PRD"}}
-	catalog := workspace.NewCatalog(flagsmith.Project{ID: 1, Name: "Demo Shop"},
-		[]flagsmith.Feature{{ID: 1, Name: "new_checkout"}, {ID: 2, Name: "dark_mode"}},
-		[]flagsmith.Segment{{ID: 1, Name: "beta_testers"}})
-	w := workspace.New(client, catalog, envs)
-	if err := w.LoadFlags(context.Background(), nil); err != nil {
-		t.Fatal(err)
+	srv := flagsmithtest.New(t)
+	backups := t.TempDir()
+	open := func(ctx context.Context) (*workspace.Workspace, error) {
+		client, err := flagsmith.New(srv.URL, flagsmithtest.Key)
+		if err != nil {
+			return nil, err
+		}
+		return workspace.Open(ctx, client, "")
 	}
-	m := newModel(context.Background(), Options{BackupDir: t.TempDir()}, &bridge{})
-	mm, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 30})
-	mm, _ = mm.Update(loadedMsg{w})
-	return mm.(model)
+	m := newModel(context.Background(), Options{Open: open, BackupDir: backups}, &bridge{})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 34})
+	m = settle(next.(model), m.Init())
+	if m.mode != modeGrid {
+		t.Fatalf("view did not load: mode %d, status %q", m.mode, m.status)
+	}
+	return m, srv, backups
 }
 
-func press(t *testing.T, m model, keys ...string) model {
-	t.Helper()
+// press sends keys the way a user types them and runs whatever they start.
+func press(m model, keys ...string) model {
 	for _, k := range keys {
 		var msg tea.KeyMsg
 		switch k {
 		case "right":
 			msg = tea.KeyMsg{Type: tea.KeyRight}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
 		case "down":
 			msg = tea.KeyMsg{Type: tea.KeyDown}
-		case "esc":
-			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "space":
+			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
-		next, _ := m.Update(msg)
-		m = next.(model)
+		next, cmd := m.Update(msg)
+		m = settle(next.(model), cmd)
 	}
 	return m
 }
 
-func TestGridShowsDrift(t *testing.T) {
-	m := loadedModel(t)
-	view := m.View()
-	if os.Getenv("FLAGFERRY_SNAPSHOT") != "" {
-		os.WriteFile(os.Getenv("FLAGFERRY_SNAPSHOT"), []byte(view), 0o644)
+// settle runs commands to completion, skipping spinner animation frames.
+func settle(m model, cmd tea.Cmd) model {
+	if cmd == nil {
+		return m
 	}
-	for _, want := range []string{"Demo Shop", "★ DEVELOPMENT", "▸ STAGING", "dark_mode", "new_checkout", "≠ OFF \"v1\"", "1 of 2 flags differ"} {
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m = settle(m, c)
+		}
+	case spinner.TickMsg, tea.QuitMsg, nil:
+	default:
+		next, more := m.Update(msg)
+		m = settle(next.(model), more)
+	}
+	return m
+}
+
+func TestGridShowsWhatDriftedFromTheSource(t *testing.T) {
+	// Given
+	m, _, _ := opened(t)
+
+	// When
+	view := m.View()
+
+	// Then
+	if path := os.Getenv("FLAGFERRY_SNAPSHOT"); path != "" {
+		_ = os.WriteFile(path, []byte(view), 0o644)
+	}
+	for _, want := range []string{"Demo Shop", "★ DEVELOPMENT", "▸ STAGING", "dark_mode", "≠ OFF \"v1\"", "⚠ 3 of 4 flags differ from Development"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
 		}
 	}
 }
 
-func TestPromoteFlow(t *testing.T) {
-	m := loadedModel(t)
-	// rows are sorted: dark_mode, new_checkout. Move to new_checkout, target Production.
-	m = press(t, m, "down", "right")
-	if m.dstEnv().Name != "Production" {
-		t.Fatalf("target = %s", m.dstEnv().Name)
-	}
-	if !strings.Contains(m.View(), "To match, Production needs:") {
-		t.Fatalf("detail pane missing:\n%s", m.View())
-	}
-	m = press(t, m, "p")
-	if m.mode != modeConfirm || !strings.Contains(m.View(), "Promote 1 flag(s) from Development to Production?") {
-		t.Fatalf("confirm not shown:\n%s", m.View())
-	}
-	m = press(t, m, "n")
-	if m.mode != modeGrid || !strings.Contains(m.status, "Cancelled") {
-		t.Fatalf("cancel failed: %v %q", m.mode, m.status)
-	}
+func TestDetailPaneListsTheChangesTheTargetNeeds(t *testing.T) {
+	// Given
+	m, _, _ := opened(t)
 
-	m = press(t, m, "p")
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	m = next.(model)
-	if m.mode != modeApplying {
-		t.Fatalf("mode = %v", m.mode)
-	}
-	// Run the apply command synchronously (skip the spinner tick in the batch).
-	var applied appliedMsg
-	for _, c := range cmd().(tea.BatchMsg) {
-		if msg, ok := c().(appliedMsg); ok {
-			applied = msg
+	// When
+	m = press(m, "down", "right")
+
+	// Then
+	for _, want := range []string{"new_checkout", "Development → Production", "5 difference(s)", "To match, Production needs:", `segment internal_staff`} {
+		if !strings.Contains(m.View(), want) {
+			t.Errorf("detail pane missing %q:\n%s", want, m.View())
 		}
-	}
-	next, _ = m.Update(applied)
-	m = next.(model)
-	if m.statusBad || !strings.Contains(m.status, "Promoted 1 flag(s) to Production and verified") || !strings.Contains(m.status, "Undo: flagferry import") {
-		t.Fatalf("status = %q", m.status)
-	}
-	if !strings.Contains(m.View(), "✓ all 2 flags match Development") {
-		t.Errorf("after promotion everything should match:\n%s", m.View())
 	}
 }
 
-func TestSourceSwitchAndMarks(t *testing.T) {
-	m := loadedModel(t)
-	m = press(t, m, "right", "s") // Production becomes the source
-	if m.srcEnv().Name != "Production" || m.dstEnv().Name == "Production" {
-		t.Fatalf("src=%s dst=%s", m.srcEnv().Name, m.dstEnv().Name)
+func TestMarkingEveryDriftedFlagTogglesOnAndOff(t *testing.T) {
+	// Given
+	m, _, _ := opened(t)
+
+	// When
+	marked := press(m, "right", "a")
+	cleared := press(marked, "a")
+
+	// Then
+	if len(marked.marked) != 3 || marked.marked["dark_mode"] {
+		t.Errorf("marks = %v, want the 3 drifted flags", marked.marked)
 	}
-	m = press(t, m, "a")
-	if !m.marked["new_checkout"] || m.marked["dark_mode"] {
-		t.Fatalf("marks = %v", m.marked)
+	if len(cleared.marked) != 0 || cleared.status != "Cleared marks." {
+		t.Errorf("marks = %v, status %q", cleared.marked, cleared.status)
 	}
-	m = press(t, m, "a")
-	if len(m.marked) != 0 {
-		t.Fatalf("second 'a' should clear marks: %v", m.marked)
+}
+
+func TestInteractiveViewPromotesEveryMarkedFlagAndVerifies(t *testing.T) {
+	// Given
+	m, srv, backups := opened(t)
+
+	// When
+	m = press(m, "right", "a", "p")
+
+	// Then
+	if m.mode != modeConfirm || !strings.Contains(m.View(), "Promote 3 flag(s) from Development to Production?") {
+		t.Fatalf("no confirmation:\n%s", m.View())
 	}
-	m = press(t, m, "f")
-	if got := m.features(); len(got) != 1 || got[0] != "new_checkout" {
-		t.Fatalf("only-drifted filter = %v", got)
+
+	// When
+	m = press(m, "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✓ Promoted 3 flag(s) to Production and verified.  Undo: flagferry import "+backups) {
+		t.Errorf("status = %q", m.status)
+	}
+	if n := len(srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout).SegmentOverrides); n != 3 {
+		t.Errorf("Production new_checkout has %d overrides, want 3", n)
+	}
+	if files, _ := os.ReadDir(backups); len(files) != 1 {
+		t.Errorf("%d backups saved, want 1", len(files))
+	}
+	if !strings.Contains(m.View(), "⚠ 1 of 4 flags differs from Development") {
+		t.Errorf("only Staging's new_checkout should still differ:\n%s", m.View())
+	}
+}
+
+func TestInteractiveViewCancelWritesNothing(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "a", "p", "n")
+
+	// Then
+	if m.status != "Cancelled. Nothing was written." || srv.Puts() != 0 {
+		t.Errorf("status %q, %d writes", m.status, srv.Puts())
+	}
+}
+
+func TestInteractiveViewLeavesUnmarkedFlagsAlone(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "a", "down", "space", "p", "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✓ Promoted 2 flag(s) to Production") {
+		t.Errorf("status = %q", m.status)
+	}
+	if prod := srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout); prod.EnvironmentDefault.Enabled {
+		t.Errorf("unmarked new_checkout was promoted: %+v", prod)
+	}
+}
+
+func TestInteractiveViewPromotesFromProductionBackToDevelopment(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "s")
+
+	// Then
+	if m.status != "Source is now Production. Cells show what differs from it." || !strings.Contains(m.View(), "★ PRODUCTION") {
+		t.Fatalf("status %q\n%s", m.status, m.View())
+	}
+
+	// When
+	m = press(m, "down", "p", "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✓ Promoted 1 flag(s) to Development") {
+		t.Errorf("status = %q", m.status)
+	}
+	if dev := srv.Flag(flagsmithtest.Dev, flagsmithtest.NewCheckout); dev.EnvironmentDefault.Enabled || len(dev.SegmentOverrides) != 0 {
+		t.Errorf("Development new_checkout = %+v, want Production's (off, no overrides)", dev)
+	}
+}
+
+func TestInteractiveViewRefusesToOverwriteAFlagChangedSinceThePreview(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+	m = press(m, "right", "down", "p")
+	srv.SetFlag(flagsmithtest.Prod, flagsmithtest.NewCheckout, flagsmith.Flag{
+		EnvironmentDefault: flagsmith.FlagState{Enabled: true, Value: &flagsmith.FlagValue{Type: "string", Value: "hotfix"}},
+	})
+
+	// When
+	m = press(m, "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✗ 1 failed (new_checkout: target flag changed since the preview") || !m.statusBad {
+		t.Errorf("status = %q", m.status)
+	}
+	if got := srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout).EnvironmentDefault.Value.Value; got != "hotfix" {
+		t.Errorf("the hotfix was overwritten with %q", got)
+	}
+}
+
+func TestInteractiveViewSaysWhenTheTargetAlreadyMatches(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "p")
+
+	// Then
+	if m.status != "✓ Already in sync: Staging matches Development." || srv.Puts() != 0 {
+		t.Errorf("status %q, %d writes", m.status, srv.Puts())
+	}
+}
+
+func TestInteractiveViewFiltersHelpsAndReloads(t *testing.T) {
+	// Given
+	m, _, _ := opened(t)
+
+	// When
+	filtered := press(m, "f")
+	help := press(m, "?")
+	back := press(help, "x")
+	reloaded := press(m, "right", "r")
+
+	// Then
+	if strings.Contains(filtered.View(), "dark_mode") {
+		t.Errorf("filter kept an in-sync flag:\n%s", filtered.View())
+	}
+	if !strings.Contains(help.View(), "mark / unmark the flag for a batch promotion") {
+		t.Errorf("help:\n%s", help.View())
+	}
+	if back.mode != modeGrid {
+		t.Errorf("any key should leave help, mode %d", back.mode)
+	}
+	if reloaded.mode != modeGrid || reloaded.dstEnv().Name != "Production" {
+		t.Errorf("reload lost the chosen target: mode %d, target %s", reloaded.mode, reloaded.dstEnv().Name)
+	}
+}
+
+func TestInteractiveViewShowsLoadingProgress(t *testing.T) {
+	// Given
+	lipgloss.SetColorProfile(termenv.Ascii)
+	m := newModel(context.Background(), Options{}, &bridge{})
+
+	// When
+	connecting := m.View()
+	next, _ := m.Update(progressMsg{done: 3, total: 12})
+
+	// Then
+	if !strings.Contains(connecting, "Connecting to Flagsmith…") {
+		t.Errorf("view:\n%s", connecting)
+	}
+	if !strings.Contains(next.(model).View(), "Loading flags… 3/12") {
+		t.Errorf("view:\n%s", next.(model).View())
+	}
+}
+
+func TestInteractiveViewExitsWithTheConnectionError(t *testing.T) {
+	// Given
+	failure := errors.New("dial tcp: connection refused")
+	m := newModel(context.Background(), Options{Open: func(context.Context) (*workspace.Workspace, error) { return nil, failure }}, &bridge{})
+
+	// When
+	m = settle(m, m.load())
+
+	// Then
+	if !errors.Is(m.fatal, failure) {
+		t.Errorf("fatal = %v", m.fatal)
 	}
 }

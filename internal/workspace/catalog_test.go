@@ -30,8 +30,11 @@ func testCatalog() *Catalog {
 	return NewCatalog(project, features, segments)
 }
 
-func TestCatalogSkipsArchived(t *testing.T) {
+func TestArchivedFeaturesAreHidden(t *testing.T) {
+	// Given / When
 	c := testCatalog()
+
+	// Then
 	if _, ok := c.Feature("old"); ok {
 		t.Error("archived feature should be hidden")
 	}
@@ -40,9 +43,12 @@ func TestCatalogSkipsArchived(t *testing.T) {
 	}
 }
 
-func TestToModelOrdersAndLabels(t *testing.T) {
+func TestOverridesAreOrderedByPriorityAndVariantsNamed(t *testing.T) {
+	// Given
 	c := testCatalog()
 	feature, _ := c.Feature("pricing")
+
+	// When
 	m := c.ToModel(feature, &flagsmith.Flag{
 		EnvironmentDefault: flagsmith.FlagState{Enabled: true, Value: &flagsmith.FlagValue{Type: "string", Value: "control"},
 			Variants: []flagsmith.Variant{{ID: 101, Weight: 20}, {ID: 100, Weight: 30}}},
@@ -51,6 +57,8 @@ func TestToModelOrdersAndLabels(t *testing.T) {
 			{Segment: flagsmith.SegmentRef{ID: 1}, Priority: 1},
 		},
 	})
+
+	// Then
 	if got := strings.Join(m.Segments(), ","); got != "beta,staff" {
 		t.Errorf("override order = %s", got)
 	}
@@ -59,7 +67,8 @@ func TestToModelOrdersAndLabels(t *testing.T) {
 	}
 }
 
-func TestRoundTrip(t *testing.T) {
+func TestNamesTranslateToIDsAndBack(t *testing.T) {
+	// Given
 	c := testCatalog()
 	desired := &model.Flag{
 		Feature: "pricing",
@@ -70,7 +79,10 @@ func TestRoundTrip(t *testing.T) {
 			{Segment: "beta", State: model.State{Enabled: false, Variants: []model.Variant{{Key: "monthly", Weight: 100}}}},
 		},
 	}
+	// When
 	feature, body, err := c.ToAPI(desired)
+
+	// Then
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +102,8 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-func TestToAPIErrors(t *testing.T) {
+func TestNamesMissingFromTheProjectAreExplained(t *testing.T) {
+	// Given
 	c := testCatalog()
 	cases := map[string]*model.Flag{
 		"does not exist in project": {Feature: "nope"},
@@ -101,7 +114,11 @@ func TestToAPIErrors(t *testing.T) {
 		`segment "scoped" does not`: {Feature: "checkout", Overrides: []model.Override{{Segment: "scoped"}}},
 	}
 	for want, flag := range cases {
-		if _, _, err := c.ToAPI(flag); err == nil || !strings.Contains(err.Error(), want) {
+		// When
+		_, _, err := c.ToAPI(flag)
+
+		// Then
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want error containing %q, got %v", want, err)
 		}
 	}

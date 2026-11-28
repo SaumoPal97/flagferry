@@ -9,8 +9,10 @@ build: ## build ./flagferry
 test: ## unit tests with the race detector
 	go test -race ./...
 
+COVER_PKGS = $(shell go list ./internal/... | grep -v flagsmithtest | paste -sd, -)
+
 coverage: ## unit tests with a coverage report (coverage.out, coverage.html)
-	go test -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+	go test -race -covermode=atomic -coverpkg=$(COVER_PKGS) -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
 	@go tool cover -func=coverage.out | tail -1
 

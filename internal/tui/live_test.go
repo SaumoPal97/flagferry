@@ -39,10 +39,10 @@ func TestLiveSnapshots(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, name+".txt"), []byte(m.View()), 0o644)
 	}
 	snap("1-grid")
-	m = press(t, m, "down", "down", "down", "down", "down", "right")
+	m = press(m, "down", "down", "down", "down", "down", "right")
 	snap("2-new_checkout-production")
-	m = press(t, m, "a", "p")
+	m = press(m, "a", "p")
 	snap("3-confirm-all")
-	m = press(t, m, "n", "?")
+	m = press(m, "n", "?")
 	snap("4-help")
 }

@@ -9,7 +9,8 @@ import (
 	"github.com/SaumoPal97/flagferry/internal/model"
 )
 
-func TestRoundTripKeepsTypes(t *testing.T) {
+func TestExportedFlagsReadBackExactlyWithTheirTypes(t *testing.T) {
+	// Given
 	flags := []*model.Flag{
 		{Feature: "string_that_looks_numeric", Default: model.State{Enabled: true, Value: model.StringValue("50")}},
 		{Feature: "string_that_looks_boolean", Default: model.State{Value: model.StringValue("true")}},
@@ -28,17 +29,11 @@ func TestRoundTripKeepsTypes(t *testing.T) {
 			},
 		},
 	}
+	// When
 	data, err := Marshal(FromFlags("Demo", "Development", flags, time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(data)
-	for _, want := range []string{`value: "50"`, `value: "true"`, "value: 50\n", "value: false\n", `value: ""`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("YAML missing %q:\n%s", want, text)
-		}
-	}
-
 	file, err := Parse(data)
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +41,14 @@ func TestRoundTripKeepsTypes(t *testing.T) {
 	got, err := file.ToFlags()
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Then
+	text := string(data)
+	for _, want := range []string{`value: "50"`, `value: "true"`, "value: 50\n", "value: false\n", `value: ""`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("YAML missing %q:\n%s", want, text)
+		}
 	}
 	if len(got) != len(flags) {
 		t.Fatalf("got %d flags", len(got))
@@ -60,18 +63,9 @@ func TestRoundTripKeepsTypes(t *testing.T) {
 	}
 }
 
-func TestParseHandWritten(t *testing.T) {
-	file, err := Parse([]byte(`
-version: 1
-flags:
-  - feature: checkout
-    enabled: yes_please_not_a_bool
-`))
-	if err == nil {
-		t.Fatalf("expected type error, got %+v", file)
-	}
-
-	file, err = Parse([]byte(`
+func TestHandWrittenManifestsAreAccepted(t *testing.T) {
+	// Given
+	doc := []byte(`
 version: 1
 flags:
   - feature: checkout
@@ -80,11 +74,16 @@ flags:
     segments:
       - segment: beta
         enabled: true
-`))
+`)
+
+	// When
+	file, err := Parse(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	flags, err := file.ToFlags()
+
+	// Then
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,18 +92,25 @@ flags:
 	}
 }
 
-func TestValidation(t *testing.T) {
+func TestMalformedManifestsAreRejected(t *testing.T) {
 	cases := map[string]string{
+		"not a bool":  "version: 1\nflags:\n  - feature: a\n    enabled: yes_please\n",
 		"unknown key": "version: 1\nflags:\n  - feature: a\n    enabeld: true\n",
 		"float value": "version: 1\nflags:\n  - feature: a\n    value: 1.5\n",
 		"list value":  "version: 1\nflags:\n  - feature: a\n    value: [1]\n",
 	}
 	for name, doc := range cases {
-		if _, err := Parse([]byte(doc)); err == nil {
+		// Given / When
+		_, err := Parse([]byte(doc))
+
+		// Then
+		if err == nil {
 			t.Errorf("%s: expected parse error", name)
 		}
 	}
+}
 
+func TestInconsistentManifestsAreExplained(t *testing.T) {
 	semantic := map[string]string{
 		"version":                    "version: 2\nflags: []\n",
 		"listed twice":               "version: 1\nflags:\n  - feature: a\n  - feature: a\n",
@@ -114,11 +120,17 @@ func TestValidation(t *testing.T) {
 		"missing feature name":       "version: 1\nflags:\n  - enabled: true\n",
 	}
 	for want, doc := range semantic {
+		// Given
 		f, err := Parse([]byte(doc))
 		if err != nil {
 			t.Fatalf("%s: parse: %v", want, err)
 		}
-		if _, err := f.ToFlags(); err == nil || !strings.Contains(err.Error(), want) {
+
+		// When
+		_, err = f.ToFlags()
+
+		// Then
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("want error containing %q, got %v", want, err)
 		}
 	}

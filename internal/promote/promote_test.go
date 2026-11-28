@@ -2,127 +2,176 @@ package promote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
+	"github.com/SaumoPal97/flagferry/internal/flagsmithtest"
+	"github.com/SaumoPal97/flagferry/internal/model"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
 
-// fakeFlagsmith serves GET/PUT for the __future__ flag API from memory.
-type fakeFlagsmith struct {
-	mu    sync.Mutex
-	flags map[string]*flagsmith.Flag // "envKey/featureID"
-	puts  int
-}
-
-func (f *fakeFlagsmith) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	// api / __future__ / environments / {key} / features / {id}
-	key := parts[3] + "/" + parts[5]
-	switch r.Method {
-	case http.MethodGet:
-		json.NewEncoder(w).Encode(f.flags[key])
-	case http.MethodPut:
-		var body flagsmith.Flag
-		json.NewDecoder(r.Body).Decode(&body)
-		f.flags[key] = &body
-		f.puts++
-		json.NewEncoder(w).Encode(body)
-	}
-}
-
-func setup(t *testing.T) (*workspace.Workspace, *fakeFlagsmith, flagsmith.Environment, flagsmith.Environment) {
+// demoShop is the fake Demo Shop with every flag loaded.
+func demoShop(t *testing.T) (*workspace.Workspace, *flagsmithtest.Server, flagsmith.Environment, flagsmith.Environment) {
 	t.Helper()
-	dev := flagsmith.Environment{ID: 1, Name: "Development", APIKey: "DEV"}
-	prod := flagsmith.Environment{ID: 2, Name: "Production", APIKey: "PROD"}
-	fake := &fakeFlagsmith{flags: map[string]*flagsmith.Flag{
-		"DEV/10": {
-			EnvironmentDefault: flagsmith.FlagState{Enabled: true, Value: &flagsmith.FlagValue{Type: "string", Value: "v2"}},
-			SegmentOverrides: []flagsmith.SegmentOverride{
-				{Segment: flagsmith.SegmentRef{ID: 1}, Priority: 0, FlagState: flagsmith.FlagState{Enabled: true}},
-			},
-		},
-		"PROD/10": {EnvironmentDefault: flagsmith.FlagState{Enabled: false}},
-	}}
-	srv := httptest.NewServer(fake)
-	t.Cleanup(srv.Close)
-	client, err := flagsmith.New(srv.URL, "key")
+	srv := flagsmithtest.New(t)
+	client, err := flagsmith.New(srv.URL, flagsmithtest.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog := workspace.NewCatalog(flagsmith.Project{ID: 1, Name: "Demo"},
-		[]flagsmith.Feature{{ID: 10, Name: "checkout", Type: "STANDARD"}},
-		[]flagsmith.Segment{{ID: 1, Name: "beta"}})
-	w := workspace.New(client, catalog, []flagsmith.Environment{dev, prod})
+	w, err := workspace.Open(context.Background(), client, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := w.LoadFlags(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	return w, fake, dev, prod
+	dev, _ := w.Env("Development")
+	prod, _ := w.Env("Production")
+	return w, srv, dev, prod
 }
 
-func TestPromoteAppliesAndVerifies(t *testing.T) {
-	w, fake, dev, prod := setup(t)
-	plan := Between(w, "checkout", dev, prod)
-	if plan.Err != nil || plan.NoOp() {
-		t.Fatalf("plan = %+v", plan)
-	}
-	if len(plan.Changes) != 3 { // enabled, value, + segment beta
-		t.Fatalf("changes = %v", plan.Changes)
-	}
+func TestPromotingWritesTheFlagOnceAndVerifiesIt(t *testing.T) {
+	// Given
+	w, srv, dev, prod := demoShop(t)
+	plan := Between(w, "new_checkout", dev, prod)
+
+	// When
 	res := Apply(context.Background(), w, []*Plan{plan})[0]
-	if res.Err != nil || !res.Applied || !res.Verified {
-		t.Fatalf("result = %+v", res)
+
+	// Then
+	if len(plan.Changes) != 5 { // enabled, value, + internal_staff, beta_testers, india
+		t.Errorf("changes = %v", plan.Changes)
 	}
-	if fake.puts != 1 {
-		t.Errorf("puts = %d", fake.puts)
+	if res.Err != nil || !res.Applied || !res.Verified || srv.Puts() != 1 {
+		t.Fatalf("result %+v after %d writes", res, srv.Puts())
 	}
-	// Promoting again is a no-op and does not write.
-	again := Between(w, "checkout", dev, prod)
-	if !again.NoOp() {
-		t.Fatalf("expected no-op, got %v", again.Changes)
-	}
-	Apply(context.Background(), w, []*Plan{again})
-	if fake.puts != 1 {
-		t.Errorf("no-op promote wrote to the server")
+	if got := srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout).SegmentOverrides; len(got) != 3 || got[0].Segment.ID != flagsmithtest.InternalStaff {
+		t.Errorf("Production overrides = %+v, want internal_staff first of 3", got)
 	}
 }
 
-func TestPromoteRefusesStaleTarget(t *testing.T) {
-	w, fake, dev, prod := setup(t)
-	plan := Between(w, "checkout", dev, prod)
+func TestPromotingAFlagThatAlreadyMatchesWritesNothing(t *testing.T) {
+	// Given
+	w, srv, dev, prod := demoShop(t)
+	plan := Between(w, "dark_mode", dev, prod)
 
-	// Someone flips the flag in the dashboard after the preview.
-	fake.mu.Lock()
-	fake.flags["PROD/10"] = &flagsmith.Flag{EnvironmentDefault: flagsmith.FlagState{Enabled: true}}
-	fake.mu.Unlock()
-
+	// When
 	res := Apply(context.Background(), w, []*Plan{plan})[0]
-	if !errors.Is(res.Err, ErrStale) || res.Applied {
-		t.Fatalf("result = %+v", res)
-	}
-	if fake.puts != 0 {
-		t.Error("stale plan must not write")
-	}
-	// The workspace now holds the fresh state, so a re-plan sees the edit.
-	if w.Flag(prod, "checkout").Default.Enabled != true {
-		t.Error("workspace not refreshed after stale detection")
+
+	// Then
+	if !plan.NoOp() || res.Applied || srv.Puts() != 0 {
+		t.Errorf("plan %v, result %+v, %d writes", plan.Changes, res, srv.Puts())
 	}
 }
 
-func TestPlanErrors(t *testing.T) {
-	w, _, dev, _ := setup(t)
-	if p := Between(w, "checkout", dev, dev); p.Err == nil {
-		t.Error("same source and target should fail")
+func TestPromotingRefusesATargetChangedSinceThePreview(t *testing.T) {
+	// Given
+	w, srv, dev, prod := demoShop(t)
+	plan := Between(w, "new_checkout", dev, prod)
+	srv.SetFlag(flagsmithtest.Prod, flagsmithtest.NewCheckout, flagsmith.Flag{EnvironmentDefault: flagsmith.FlagState{Enabled: true}})
+
+	// When
+	res := Apply(context.Background(), w, []*Plan{plan})[0]
+
+	// Then
+	if !errors.Is(res.Err, ErrStale) || res.Applied || srv.Puts() != 0 {
+		t.Fatalf("result %+v after %d writes", res, srv.Puts())
 	}
-	if p := Between(w, "missing", dev, flagsmith.Environment{Name: "X", APIKey: "X"}); p.Err == nil {
-		t.Error("unknown flag should fail")
+	if !w.Flag(prod, "new_checkout").Default.Enabled {
+		t.Error("the workspace should hold the edited state so a re-plan sees it")
+	}
+}
+
+func TestPlansExplainWhyAFlagCannotBePromoted(t *testing.T) {
+	// Given
+	w, _, dev, prod := demoShop(t)
+	unknownSegment := &model.Flag{Feature: "new_checkout", Overrides: []model.Override{{Segment: "vip"}}}
+
+	for name, tc := range map[string]struct {
+		plan *Plan
+		want string
+	}{
+		"same environment": {Between(w, "new_checkout", dev, dev), `source and target are both "Development"`},
+		"unknown flag":     {Between(w, "missing", dev, prod), `flag "missing" not loaded for Development`},
+		"unknown segment":  {To(w, unknownSegment, "file.yaml", prod), "vip"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// When
+			res := Apply(context.Background(), w, []*Plan{tc.plan})[0]
+
+			// Then
+			if tc.plan.Err == nil || !strings.Contains(tc.plan.Err.Error(), tc.want) || res.Applied {
+				t.Errorf("err %v, want %q", tc.plan.Err, tc.want)
+			}
+		})
+	}
+}
+
+func TestBackupsAreManifestsOfTheTargetsPreviousState(t *testing.T) {
+	// Given
+	w, _, dev, prod := demoShop(t)
+	plans := []*Plan{Between(w, "new_checkout", dev, prod), Between(w, "dark_mode", dev, prod)}
+	dir := filepath.Join(t.TempDir(), "backups")
+	at := time.Date(2026, 11, 28, 10, 15, 0, 0, time.UTC)
+
+	// When
+	path, err := SaveBackup("Demo Shop", prod, plans, dir, at)
+
+	// Then
+	if err != nil || filepath.Base(path) != "20261128-101500-demo-shop-production.yaml" {
+		t.Fatalf("path %q, err %v", path, err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{"environment: Production", "- feature: new_checkout", "enabled: false", "value: v1"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("backup is missing %q:\n%s", want, data)
+		}
+	}
+	if strings.Contains(string(data), "dark_mode") {
+		t.Errorf("flags that won't change must not be backed up:\n%s", data)
+	}
+}
+
+func TestNothingToBackUpWhenNothingChanges(t *testing.T) {
+	// Given
+	w, _, dev, prod := demoShop(t)
+	dir := t.TempDir()
+
+	// When
+	path, err := SaveBackup("Demo Shop", prod, []*Plan{Between(w, "dark_mode", dev, prod)}, dir, time.Now())
+
+	// Then
+	if path != "" || err != nil {
+		t.Errorf("path %q, err %v", path, err)
+	}
+}
+
+func TestBackupsGoUnderTheHomeDirectory(t *testing.T) {
+	// Given
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	// When
+	dir := DefaultBackupDir()
+
+	// Then
+	if dir != filepath.Join(home, ".flagferry", "backups") {
+		t.Errorf("dir = %q", dir)
+	}
+}
+
+func TestSlugMakesNamesSafeForFiles(t *testing.T) {
+	// Given / When
+	got := Slug("  Demo Shop / Prod (EU) ")
+
+	// Then
+	if got != "demo-shop---prod--eu" {
+		t.Errorf("Slug = %q", got)
 	}
 }

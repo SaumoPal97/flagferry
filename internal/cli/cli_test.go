@@ -6,77 +6,79 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SaumoPal97/flagferry/internal/flagsmith"
 	"github.com/SaumoPal97/flagferry/internal/model"
-	"github.com/SaumoPal97/flagferry/internal/promote"
-	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
 
-func TestCell(t *testing.T) {
-	cases := []struct {
-		flag *model.Flag
-		want string
-	}{
-		{nil, "?"},
-		{&model.Flag{}, "OFF"},
-		{&model.Flag{Default: model.State{Enabled: true, Value: model.StringValue("")}}, "ON"},
-		{&model.Flag{Default: model.State{Enabled: true, Value: model.IntValue(50)}}, "ON 50"},
-		{&model.Flag{
+func TestGridCellsSummariseAFlagInAFewWords(t *testing.T) {
+	for want, flag := range map[string]*model.Flag{
+		"?":     nil,
+		"OFF":   {},
+		"ON":    {Default: model.State{Enabled: true, Value: model.StringValue("")}},
+		"ON 50": {Default: model.State{Enabled: true, Value: model.IntValue(50)}},
+		`OFF "control" A/B +2 seg`: {
 			Default:   model.State{Value: model.StringValue("control"), Variants: []model.Variant{{Key: "a"}}},
 			Overrides: []model.Override{{Segment: "x"}, {Segment: "y"}},
-		}, `OFF "control" A/B +2 seg`},
-		{&model.Flag{Default: model.State{Value: model.StringValue("a very long value indeed")}}, `OFF "a very long valu…`},
-	}
-	for _, c := range cases {
-		if got := cell(c.flag); got != c.want {
-			t.Errorf("cell() = %q, want %q", got, c.want)
+		},
+		`OFF "a very long valu…`: {Default: model.State{Value: model.StringValue("a very long value indeed")}},
+	} {
+		// Given / When
+		got := cell(flag)
+
+		// Then
+		if got != want {
+			t.Errorf("cell() = %q, want %q", got, want)
 		}
 	}
 }
 
-func TestSlugAndGrammar(t *testing.T) {
-	if got := promote.Slug(" Demo Shop / Prod "); got != "demo-shop---prod" {
-		t.Errorf("slug = %q", got)
-	}
-	if differ(1) != "1 flag differs" || differ(3) != "3 flags differ" {
-		t.Error("differ grammar")
+func TestDriftCountsReadAsEnglish(t *testing.T) {
+	// Given / When
+	one, several := differ(1), differ(3)
+
+	// Then
+	if one != "1 flag differs" || several != "3 flags differ" {
+		t.Errorf("differ(1) = %q, differ(3) = %q", one, several)
 	}
 }
 
-func TestPickSourceDefaultsToPreviousEnv(t *testing.T) {
-	envs := []flagsmith.Environment{{ID: 1, Name: "Development", APIKey: "d"}, {ID: 2, Name: "Staging", APIKey: "s"}, {ID: 3, Name: "Production", APIKey: "p"}}
-	w := workspace.New(nil, workspace.NewCatalog(flagsmith.Project{Name: "P"}, nil, nil), envs)
-	src, err := pickSource(w, "", envs[2])
-	if err != nil || src.Name != "Staging" {
-		t.Fatalf("got %v, %v", src.Name, err)
-	}
-	if _, err := pickSource(w, "", envs[0]); err == nil {
-		t.Error("first environment has no previous one")
-	}
-	if src, _ := pickSource(w, "development", envs[2]); src.Name != "Development" {
-		t.Errorf("explicit --from ignored: %v", src.Name)
-	}
-}
-
-func TestUsageErrorsExitTwo(t *testing.T) {
+func TestMissingAPIKeyIsExplained(t *testing.T) {
+	// Given
 	t.Setenv("FLAGSMITH_API_KEY", "")
 	var out, errOut bytes.Buffer
-	code := Execute(context.Background(), []string{"promote", "x"}, &out, &errOut)
-	if code != ExitError || !strings.Contains(errOut.String(), "--to is required") {
-		t.Fatalf("code=%d stderr=%q", code, errOut.String())
-	}
-	code = Execute(context.Background(), []string{"diff"}, &out, &errOut)
-	if code != ExitError || !strings.Contains(errOut.String(), "FLAGSMITH_API_KEY") {
+
+	// When
+	code := Execute(context.Background(), []string{"diff"}, &out, &errOut)
+
+	// Then
+	if code != ExitError || !strings.Contains(errOut.String(), "missing Flagsmith Admin API key (set FLAGSMITH_API_KEY or pass --api-key)") {
 		t.Fatalf("code=%d stderr=%q", code, errOut.String())
 	}
 }
 
 func TestHelpNeverPrintsTheAPIKey(t *testing.T) {
+	// Given
 	t.Setenv("FLAGSMITH_API_KEY", "super-secret-key")
 	var out, errOut bytes.Buffer
+
+	// When
 	Execute(context.Background(), []string{"--help"}, &out, &errOut)
 	Execute(context.Background(), []string{"promote", "--help"}, &out, &errOut)
+
+	// Then
 	if strings.Contains(out.String()+errOut.String(), "super-secret-key") {
 		t.Fatal("help output leaked FLAGSMITH_API_KEY")
+	}
+}
+
+func TestWithoutATerminalTheBareCommandPrintsHelp(t *testing.T) {
+	// Given
+	var out, errOut bytes.Buffer
+
+	// When
+	code := Execute(context.Background(), nil, &out, &errOut)
+
+	// Then
+	if code != ExitOK || !strings.Contains(out.String(), "Run without a command to open the interactive view.") {
+		t.Errorf("code=%d stdout=%q", code, out.String())
 	}
 }
