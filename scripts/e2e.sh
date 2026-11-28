@@ -62,13 +62,19 @@ expect_exit 1 ff diff new_checkout --from Development --to Production --fail-on-
 step "Refuses to write without --yes when not interactive"
 expect_exit 2 ff promote new_checkout --from Development --to Production </dev/null
 
-step "A running experiment keeps flagferry away from its flag"
-expect_exit 2 ff promote pricing_page_experiment --from Development --to Staging --yes
-expect_exit 2 ff promote pricing_page_experiment --from Staging --to Production --yes
+step "A running experiment in Production keeps flagferry away from its flag"
+expect_exit 2 ff promote pricing_page_experiment --from Development --to Production --yes
+expect_exit 2 ff promote pricing_page_experiment --from Production --to Staging --yes
+expect_exit 0 ff promote --all --from Development --to Production --dry-run
+grep -q "held back: Production is running the experiment" "$work/out" || {
+	cat "$work/out"
+	echo "a release should hold the experiment's flag back"
+	exit 1
+}
 
-step "Ending the experiment rolls the winner out in Staging; promote ships it"
+step "Ending the experiment rolls the winner out in Production; flagferry back-ports it"
 "${compose[@]}" run --rm --no-deps seed end-experiment
-expect_exit 0 ff promote pricing_page_experiment --from Staging --to Production --yes --no-backup
+expect_exit 0 ff promote pricing_page_experiment --from Production --to Staging --yes --no-backup
 expect_exit 0 ff diff pricing_page_experiment --from Staging --to Production --fail-on-drift
 
 step "Export / check / import round trip"

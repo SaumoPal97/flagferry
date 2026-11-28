@@ -39,7 +39,7 @@ demo: ## start self-hosted Flagsmith with drifted demo data
 demo-reset: ## put the demo data back into its drifted state
 	docker compose -f demo/docker-compose.yml run --rm seed
 
-demo-experiment-end: ## end the demo's experiment and roll its winner out in Staging
+demo-experiment-end: ## end the demo's experiment and roll its winner out in Production
 	docker compose -f demo/docker-compose.yml run --rm --no-deps seed end-experiment
 
 demo-down: ## stop the demo and delete its data

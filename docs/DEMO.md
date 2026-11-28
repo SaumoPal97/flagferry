@@ -52,15 +52,16 @@ opened on **Demo Shop → Production → new_checkout → Segment overrides**.
 - On `search_results_limit` → Production press `e`, type `35`, Enter, `y`: the value
   is written as a number, verified, with an undo command.
 
-## 5c. Experiment winner to Production (about 20 s)
+## 5c. A release during an experiment, then the winner (about 30 s)
 
-- `pricing_page_experiment` shows `⚗` in Staging: an experiment, "Annual or monthly
-  plan first", runs there on 800 simulated shoppers. Press `p` on it → Staging: flagferry
-  refuses, because promoting now would spoil the results.
-- `make demo-experiment-end`: Flagsmith's results give annual_first a 99% chance to beat
-  control, so the experiment ends and Staging serves annual_first to everyone.
-- `r` to reload, then promote it Staging → Production: preview `annual_first 0% → 100%`,
-  `y`, verified.
+- `pricing_page_experiment` shows `⚗` in Production: an experiment, "Annual or monthly
+  plan first", runs there on 4,000 simulated shoppers.
+- Target Production, `a` then `p`: the preview lists `⚗ pricing_page_experiment held
+  back`. `y` promotes everything else and leaves the experiment alone.
+- `make demo-experiment-end`: Flagsmith's results give annual_first a ~99% chance to beat
+  control, so the experiment ends and Production serves annual_first to everyone.
+- Staging still has the old split, so the next release would undo the winner:
+  `flagferry promote pricing_page_experiment --from Production --to Staging`, `y`, verified.
 
 ## 6. Undo, Git and CI (2:05–2:30)
 

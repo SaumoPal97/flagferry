@@ -5,10 +5,10 @@ Creates (idempotently):
   * org       Flagferry Demo
   * project   Demo Shop  (re-created on every run, so the demo always starts drifted)
   * envs      Development, Staging, Production
-  * an experiment in Staging on pricing_page_experiment, with simulated shoppers
+  * an experiment in Production on pricing_page_experiment, with simulated shoppers
   * an Admin (organisation) API key, written to /out/flagferry.env
 
-`seed.py end-experiment` ends that experiment and rolls its winner out in Staging.
+`seed.py end-experiment` ends that experiment and rolls its winner out in Production.
 
 Only uses the Python standard library so it runs inside the Flagsmith image
 (or anywhere with python3):  FLAGSMITH_URL=http://localhost:8000 python3 seed.py
@@ -304,11 +304,12 @@ def seed(auth: str, project_id: int) -> None:
         pricing,
         state(True, "control", {"annual_first": 50, "monthly_first": 0}),
     )
+    # Production shows everyone the current page until the experiment starts.
     set_flag(
         auth,
         prd,
         pricing,
-        state(False, "control", {"annual_first": 0, "monthly_first": 0}),
+        state(True, "control", {"annual_first": 0, "monthly_first": 0}),
     )
 
     # 3. Simple value drift.
@@ -356,11 +357,13 @@ def seed(auth: str, project_id: int) -> None:
 
 EXPERIMENT = "Annual or monthly plan first"
 METRIC_EVENT = "checkout_started"
-SHOPPERS = 800
+SHOPPERS = 4000
 # How often each version of the pricing page leads to a checkout, for the
-# simulated shoppers: showing the annual plan first wins clearly. Each group
-# converts at exactly its rate, so the result is the same on every seed.
-CHECKOUT_RATE = {"control": 0.08, "annual_first": 0.20, "monthly_first": 0.07}
+# simulated shoppers. The lift is modest, as real pricing-page tests are
+# (about +35% for annual first), so it takes a few thousand shoppers for
+# Flagsmith to be ~99% sure. Each group converts at exactly its rate, so the
+# result is the same on every seed.
+CHECKOUT_RATE = {"control": 0.08, "annual_first": 0.11, "monthly_first": 0.075}
 
 
 def run_experiment(auth: str, env_key: str, pricing: dict) -> None:
@@ -454,11 +457,12 @@ def run_experiment(auth: str, env_key: str, pricing: dict) -> None:
     time.sleep(max(0, last / 1000 - time.time()))
     split = ", ".join(f"{k} {v}" for k, v in sorted(served.items()))
     print(
-        f"experiment '{EXPERIMENT}' running in Staging: {SHOPPERS} shoppers ({split})", flush=True
+        f"experiment '{EXPERIMENT}' running in Production: {SHOPPERS} shoppers ({split})",
+        flush=True,
     )
 
 
-def staging_experiment(auth: str) -> tuple[str, dict]:
+def production_experiment(auth: str) -> tuple[str, dict]:
     org_id = ensure_org(auth)
     project = next(
         p
@@ -466,11 +470,11 @@ def staging_experiment(auth: str) -> tuple[str, dict]:
         if p["name"] == PROJECT
     )
     envs = results(call("GET", f"/api/v1/environments/?project={project['id']}", auth=auth))
-    env_key = next(e["api_key"] for e in envs if e["name"] == "Staging")
+    env_key = next(e["api_key"] for e in envs if e["name"] == "Production")
     page = call("GET", f"/api/v1/environments/{env_key}/experiments/?status=running", auth=auth)
     running = results(page)
     if not running:
-        sys.exit("no running experiment in Staging: run `make demo-reset` to start one")
+        sys.exit("no running experiment in Production: run `make demo-reset` to start one")
     return env_key, running[0]
 
 
@@ -505,7 +509,7 @@ def end_experiment() -> None:
     """Read the experiment's results, end it and roll the winner out."""
     wait_for_api()
     auth = login()
-    env_key, experiment = staging_experiment(auth)
+    env_key, experiment = production_experiment(auth)
     payload = experiment_results(auth, env_key, experiment["id"])
     inference = payload["metrics"][0]["inference"]
     chances = {k: v["chance_to_win"] for k, v in inference.items() if v}
@@ -524,9 +528,10 @@ def end_experiment() -> None:
         auth,
     )
     print(
-        f"\nEnded '{experiment['name']}': Staging now serves {winner} to everyone.\n"
-        "Ship it to Production:\n"
-        "  flagferry promote pricing_page_experiment --from Staging --to Production",
+        f"\nEnded '{experiment['name']}': Production now serves {winner} to everyone.\n"
+        "Staging still has the old split, so the next release would undo the winner.\n"
+        "Bring it up to date:\n"
+        "  flagferry promote pricing_page_experiment --from Production --to Staging",
         flush=True,
     )
 
@@ -554,7 +559,7 @@ def main() -> None:
     org_id = ensure_org(auth)
     project_id = fresh_project(auth, org_id)
     seeded = seed(auth, project_id)
-    run_experiment(auth, seeded["envs"]["Staging"], seeded["pricing"])
+    run_experiment(auth, seeded["envs"]["Production"], seeded["pricing"])
     write_credentials(auth, org_id)
     print(
         f"""
