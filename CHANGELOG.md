@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/SaumoPal97/flagferry/compare/v1.0.0...v1.0.1) (2026-11-28)
+
+
+### Docs
+
+* link the demo video ([737fe1d](https://github.com/SaumoPal97/flagferry/commit/737fe1d76a9bf935c3784fd55acf675ccc89b8eb))
+
 ## 1.0.0 (2026-11-28)
 
 
