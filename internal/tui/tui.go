@@ -82,9 +82,11 @@ type model struct {
 	marked   map[string]bool
 	drifted  bool // show only drifted flags
 
-	mode       mode
-	plans      []*promote.Plan
-	planScroll int
+	mode         mode
+	plans        []*promote.Plan
+	planScroll   int
+	confirmTitle string // question in the confirmation box
+	doneMsg      string // success message for a single-flag edit; empty for promotions
 
 	status    string
 	statusBad bool
@@ -320,6 +322,8 @@ func (m model) gridKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spin.Tick, m.load())
 	case "p", "enter":
 		return m.openConfirm(), nil
+	case "t":
+		return m.openToggle(), nil
 	}
 	return m.clamp(), nil
 }
@@ -393,6 +397,38 @@ func (m model) openConfirm() model {
 		return m
 	}
 	m.plans, m.planScroll, m.mode = plans, 0, modeConfirm
+	m.confirmTitle = fmt.Sprintf("Promote %d flag(s) from %s to %s?", writes, m.srcEnv().Name, m.dstEnv().Name)
+	m.doneMsg = ""
+	return m
+}
+
+// openToggle asks to turn the current flag on or off in the target environment.
+func (m model) openToggle() model {
+	f, ok := m.current()
+	if !ok || len(m.envs) < 2 {
+		return m
+	}
+	dst := m.dstEnv()
+	cur := m.w.Flag(dst, f)
+	if cur == nil {
+		m.setStatus(fmt.Sprintf("%s is not loaded for %s; press r to reload.", f, dst.Name), true)
+		return m
+	}
+	desired := *cur
+	desired.Default.Enabled = !cur.Default.Enabled
+	state := "off"
+	if desired.Default.Enabled {
+		state = "on"
+	}
+	return m.confirmEdit(promote.To(m.w, &desired, "your edit", dst),
+		fmt.Sprintf("Turn %s %s in %s?", f, state, dst.Name),
+		fmt.Sprintf("Turned %s %s in %s", f, state, dst.Name))
+}
+
+// confirmEdit shows the preview of a single-flag edit in the target environment.
+func (m model) confirmEdit(p *promote.Plan, title, done string) model {
+	m.plans, m.planScroll, m.mode = []*promote.Plan{p}, 0, modeConfirm
+	m.confirmTitle, m.doneMsg = title, done
 	return m
 }
 
@@ -461,7 +497,11 @@ func (m model) applied(msg appliedMsg) model {
 	if failed > 0 {
 		m.setStatus(fmt.Sprintf("✗ %d failed (%s). %d promoted.%s", failed, firstErr, ok, undo), true)
 	} else {
-		m.setStatus(fmt.Sprintf("✓ Promoted %d flag(s) to %s and verified.%s", ok, msg.target.Name, undo), false)
+		done := fmt.Sprintf("Promoted %d flag(s) to %s", ok, msg.target.Name)
+		if m.doneMsg != "" {
+			done = m.doneMsg
+		}
+		m.setStatus(fmt.Sprintf("✓ %s and verified.%s", done, undo), false)
 	}
 	return m.clamp()
 }

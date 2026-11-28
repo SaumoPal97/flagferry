@@ -303,3 +303,64 @@ func TestInteractiveViewExitsWithTheConnectionError(t *testing.T) {
 		t.Errorf("fatal = %v", m.fatal)
 	}
 }
+
+func TestToggleTurnsAFlagOffInTheTargetEnvironment(t *testing.T) {
+	// Given dark_mode is on everywhere
+	m, srv, backups := opened(t)
+	m = press(m, "right")
+
+	// When
+	m = press(m, "t")
+
+	// Then
+	if m.mode != modeConfirm || !strings.Contains(m.View(), "Turn dark_mode off in Production?") || !strings.Contains(m.View(), "default · enabled  on → off") {
+		t.Fatalf("no confirmation:\n%s", m.View())
+	}
+
+	// When
+	m = press(m, "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✓ Turned dark_mode off in Production and verified.  Undo: flagferry import "+backups) {
+		t.Errorf("status = %q", m.status)
+	}
+	if srv.Flag(flagsmithtest.Prod, flagsmithtest.DarkMode).EnvironmentDefault.Enabled {
+		t.Error("dark_mode is still on in Production")
+	}
+	if !srv.Flag(flagsmithtest.Stg, flagsmithtest.DarkMode).EnvironmentDefault.Enabled {
+		t.Error("only the target environment may change")
+	}
+	if !strings.Contains(m.View(), "≠ OFF") {
+		t.Errorf("grid should show Production now differs:\n%s", m.View())
+	}
+}
+
+func TestToggleTurnsAnOffFlagOnAndKeepsItsOverrides(t *testing.T) {
+	// Given new_checkout is off in Production
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "down", "t", "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, "✓ Turned new_checkout on in Production and verified.") {
+		t.Errorf("status = %q", m.status)
+	}
+	prod := srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout)
+	if !prod.EnvironmentDefault.Enabled || prod.EnvironmentDefault.Value.Value != "v1" || srv.Puts() != 1 {
+		t.Errorf("Production = %+v after %d writes, want on with its value unchanged", prod, srv.Puts())
+	}
+}
+
+func TestCancellingAToggleWritesNothing(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "t", "n")
+
+	// Then
+	if m.status != "Cancelled. Nothing was written." || srv.Puts() != 0 {
+		t.Errorf("status %q, %d writes", m.status, srv.Puts())
+	}
+}

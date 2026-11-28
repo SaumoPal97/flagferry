@@ -230,7 +230,10 @@ func (m model) detailLines() []string {
 		out = append(out, "", sDim.Render("To match, "+dst.Name+" needs:"))
 		out = append(out, changeLines(cs, "  ")...)
 		out = append(out, "", sDim.Render("p promote this flag · space mark it · a mark every flag that differs in "+dst.Name))
+	} else {
+		out = append(out, "")
 	}
+	out = append(out, sDim.Render("t turn it on/off in "+dst.Name))
 	return out
 }
 
@@ -279,7 +282,6 @@ func changeLabel(c diff.Change) string {
 }
 
 func (m model) confirmLines(height int) []string {
-	writes := 0
 	var body []string
 	for _, p := range m.plans {
 		switch {
@@ -288,12 +290,11 @@ func (m model) confirmLines(height int) []string {
 		case p.NoOp():
 			body = append(body, sGood.Render("✓ ")+p.Feature+sDim.Render("  already matches"))
 		default:
-			writes++
 			body = append(body, sWarn.Render("● ")+sBold.Render(p.Feature)+sDim.Render(fmt.Sprintf("  %d change(s)", len(p.Changes))))
 			body = append(body, changeLines(p.Changes, "    ")...)
 		}
 	}
-	head := sWarn.Bold(true).Render(fmt.Sprintf("Promote %d flag(s) from %s to %s?", writes, m.srcEnv().Name, m.dstEnv().Name))
+	head := sWarn.Bold(true).Render(m.confirmTitle)
 	foot := sKey.Render("y") + " apply   " + sKey.Render("n") + " cancel"
 	if m.opts.BackupDir != "" {
 		foot += sDim.Render("   (the current " + m.dstEnv().Name + " state is backed up first)")
@@ -322,7 +323,7 @@ func (m model) keysLine() string {
 	}
 	return strings.Join([]string{
 		k("↑↓", "flag"), k("←→", "target"), k("s", "source"), k("space", "mark"),
-		k("a", "mark all"), k("p", "promote"), k("f", "filter"), k("r", "reload"), k("?", "help"), k("q", "quit"),
+		k("a", "mark all"), k("p", "promote"), k("t", "toggle"), k("f", "filter"), k("r", "reload"), k("?", "help"), k("q", "quit"),
 	}, "  ")
 }
 
@@ -334,6 +335,7 @@ func (m model) viewHelp() string {
 		{"space", "mark / unmark the flag for a batch promotion"},
 		{"a", "mark every flag that differs in the target (again to clear)"},
 		{"p  enter", "promote marked flags (or the current one) from source to target"},
+		{"t", "turn the current flag on or off in the target environment"},
 		{"f", "show only flags that differ somewhere"},
 		{"r", "reload everything from Flagsmith"},
 		{"q  esc", "quit"},
