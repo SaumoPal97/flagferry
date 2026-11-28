@@ -177,3 +177,41 @@ func TestVariantsAreNamedByKeyThenValue(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestExperimentsAreEmptyWhenFlagsmithHasNoExperimentation(t *testing.T) {
+	for name, status := range map[string]int{"turned off": http.StatusForbidden, "older Flagsmith": http.StatusNotFound} {
+		t.Run(name, func(t *testing.T) {
+			// Given
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+
+			// When
+			exps, err := c.ListExperiments(context.Background(), "ENV")
+
+			// Then
+			if err != nil || len(exps) != 0 {
+				t.Errorf("experiments %v, err %v", exps, err)
+			}
+		})
+	}
+}
+
+func TestExperimentsAreListedWithTheirFeature(t *testing.T) {
+	// Given
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/environments/ENV/experiments/" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, `{"count":2,"next":null,"results":[
+			{"id":1,"name":"Plan order","status":"running","feature":{"id":7,"name":"pricing"}},
+			{"id":2,"name":"Old test","status":"completed","feature":{"id":7,"name":"pricing"}}]}`)
+	})
+
+	// When
+	exps, err := c.ListExperiments(context.Background(), "ENV")
+
+	// Then
+	if err != nil || len(exps) != 2 || exps[0].Feature.Name != "pricing" || !exps[0].Active() || exps[1].Active() {
+		t.Errorf("experiments %+v, err %v", exps, err)
+	}
+}

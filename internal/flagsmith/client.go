@@ -315,6 +315,18 @@ func (c *Client) ListSegments(ctx context.Context, projectID int) ([]Segment, er
 	return list[Segment](ctx, c, fmt.Sprintf("/api/v1/projects/%d/segments/?include_feature_specific=true&page_size=100", projectID))
 }
 
+// ListExperiments returns an environment's experiments. Flagsmith answers 403
+// when Experimentation is turned off and 404 when it predates it; both mean
+// there are no experiments, so they return an empty list.
+func (c *Client) ListExperiments(ctx context.Context, envKey string) ([]Experiment, error) {
+	exps, err := list[Experiment](ctx, c, fmt.Sprintf("/api/v1/environments/%s/experiments/?page_size=100", url.PathEscape(envKey)))
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && (apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusNotFound) {
+		return nil, nil
+	}
+	return exps, err
+}
+
 func flagPath(envKey string, featureID int) string {
 	return fmt.Sprintf("/api/__future__/environments/%s/features/%d/", url.PathEscape(envKey), featureID)
 }

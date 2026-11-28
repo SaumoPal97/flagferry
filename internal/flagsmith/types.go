@@ -116,3 +116,34 @@ type Flag struct {
 	EnvironmentDefault FlagState         `json:"environment_default"`
 	SegmentOverrides   []SegmentOverride `json:"segment_overrides"`
 }
+
+// ---------------------------------------------------------------------------
+// Experiment: an A/B test run with Flagsmith Experimentation
+// ---------------------------------------------------------------------------
+
+// Experiment statuses.
+const (
+	ExperimentCreated   = "created"
+	ExperimentRunning   = "running"
+	ExperimentPaused    = "paused"
+	ExperimentCompleted = "completed"
+)
+
+// ExperimentFeature is the feature an experiment tests.
+type ExperimentFeature struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Experiment is an A/B test on one multivariate feature in one environment.
+// Until it is completed, Flagsmith manages that flag's split there: it moves
+// the variant weights into an override on a hidden "rollout" segment.
+type Experiment struct {
+	ID      int               `json:"id"`
+	Name    string            `json:"name"`
+	Status  string            `json:"status"`
+	Feature ExperimentFeature `json:"feature"`
+}
+
+// Active reports whether the experiment still manages its flag.
+func (e Experiment) Active() bool { return e.Status != ExperimentCompleted }
