@@ -79,6 +79,8 @@ func (m model) View() string {
 	switch m.mode {
 	case modeConfirm:
 		pane = m.confirmLines(paneHeight)
+	case modeEdit:
+		pane = m.editLines()
 	case modeApplying:
 		pane = []string{"", "  " + m.spin.View() + " Writing to " + m.dstEnv().Name + " and verifying…"}
 	case modeLoading:
@@ -233,7 +235,7 @@ func (m model) detailLines() []string {
 	} else {
 		out = append(out, "")
 	}
-	out = append(out, sDim.Render("t turn it on/off in "+dst.Name))
+	out = append(out, sDim.Render("t turn it on/off · e edit its value, in "+dst.Name))
 	return out
 }
 
@@ -313,17 +315,41 @@ func (m model) confirmLines(height int) []string {
 	return strings.Split(box, "\n")
 }
 
+func (m model) editLines() []string {
+	f, _ := m.current()
+	typ := "new values: whole numbers and true/false are typed, anything else is text"
+	if v := m.w.Flag(m.dstEnv(), f).Default.Value; v != nil {
+		switch v.Type {
+		case fm.TypeInteger:
+			typ = "whole numbers stay numbers"
+		case fm.TypeBoolean:
+			typ = "true/false stay booleans"
+		default:
+			typ = "the value stays text"
+		}
+	}
+	return []string{
+		sBold.Render("Set the value of " + f + " in " + m.dstEnv().Name),
+		"",
+		"  " + m.input.View(),
+		"",
+		sDim.Render("Enter previews the change before anything is written · " + typ + " · empty means no value"),
+	}
+}
+
 func (m model) keysLine() string {
 	k := func(key, what string) string { return sKey.Render(key) + " " + sDim.Render(what) }
 	switch m.mode {
 	case modeConfirm:
 		return strings.Join([]string{k("y", "apply"), k("n/esc", "cancel"), k("↑↓", "scroll")}, "   ")
+	case modeEdit:
+		return strings.Join([]string{k("enter", "preview"), k("esc", "cancel")}, "   ")
 	case modeApplying, modeLoading:
 		return sDim.Render("working…")
 	}
 	return strings.Join([]string{
 		k("↑↓", "flag"), k("←→", "target"), k("s", "source"), k("space", "mark"),
-		k("a", "mark all"), k("p", "promote"), k("t", "toggle"), k("f", "filter"), k("r", "reload"), k("?", "help"), k("q", "quit"),
+		k("a", "mark all"), k("p", "promote"), k("t", "toggle"), k("e", "edit"), k("f", "filter"), k("r", "reload"), k("?", "help"), k("q", "quit"),
 	}, "  ")
 }
 
@@ -336,6 +362,7 @@ func (m model) viewHelp() string {
 		{"a", "mark every flag that differs in the target (again to clear)"},
 		{"p  enter", "promote marked flags (or the current one) from source to target"},
 		{"t", "turn the current flag on or off in the target environment"},
+		{"e", "edit the current flag's value in the target environment"},
 		{"f", "show only flags that differ somewhere"},
 		{"r", "reload everything from Flagsmith"},
 		{"q  esc", "quit"},

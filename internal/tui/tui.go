@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/SaumoPal97/flagferry/internal/diff"
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
+	fm "github.com/SaumoPal97/flagferry/internal/model"
 	"github.com/SaumoPal97/flagferry/internal/promote"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
@@ -55,6 +58,7 @@ const (
 	modeConfirm
 	modeApplying
 	modeHelp
+	modeEdit
 )
 
 type (
@@ -87,6 +91,7 @@ type model struct {
 	planScroll   int
 	confirmTitle string // question in the confirmation box
 	doneMsg      string // success message for a single-flag edit; empty for promotions
+	input        textinput.Model
 
 	status    string
 	statusBad bool
@@ -238,6 +243,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.gridKey(msg)
 		case modeConfirm:
 			return m.confirmKey(msg)
+		case modeEdit:
+			return m.editKey(msg)
 		case modeHelp:
 			m.mode = modeGrid
 			return m, nil
@@ -324,6 +331,8 @@ func (m model) gridKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.openConfirm(), nil
 	case "t":
 		return m.openToggle(), nil
+	case "e":
+		return m.openEdit(), nil
 	}
 	return m.clamp(), nil
 }
@@ -423,6 +432,63 @@ func (m model) openToggle() model {
 	return m.confirmEdit(promote.To(m.w, &desired, "your edit", dst),
 		fmt.Sprintf("Turn %s %s in %s?", f, state, dst.Name),
 		fmt.Sprintf("Turned %s %s in %s", f, state, dst.Name))
+}
+
+// openEdit starts editing the current flag's value in the target environment.
+func (m model) openEdit() model {
+	f, ok := m.current()
+	if !ok || len(m.envs) < 2 {
+		return m
+	}
+	cur := m.w.Flag(m.dstEnv(), f)
+	if cur == nil {
+		m.setStatus(fmt.Sprintf("%s is not loaded for %s; press r to reload.", f, m.dstEnv().Name), true)
+		return m
+	}
+	in := textinput.New()
+	in.Prompt = "> "
+	in.CharLimit = 2000
+	in.Width = max(20, m.width-8)
+	in.Cursor.SetMode(cursor.CursorStatic)
+	if v := cur.Default.Value; v != nil {
+		in.SetValue(v.Raw)
+	}
+	in.Focus()
+	m.input, m.mode = in, modeEdit
+	return m
+}
+
+func (m model) editKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.Type {
+	case tea.KeyEsc:
+		m.mode = modeGrid
+		m.setStatus("Edit cancelled. Nothing was written.", false)
+		return m, nil
+	case tea.KeyEnter:
+		return m.submitEdit(), nil
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(k)
+	return m, cmd
+}
+
+// submitEdit previews setting the typed value, or says there is nothing to do.
+func (m model) submitEdit() model {
+	f, _ := m.current()
+	dst := m.dstEnv()
+	cur := m.w.Flag(dst, f)
+	desired := *cur
+	desired.Default.Value = fm.ParseValue(m.input.Value(), cur.Default.Value)
+	shown := fm.Format(desired.Default.Value)
+	plan := promote.To(m.w, &desired, "your edit", dst)
+	if plan.NoOp() {
+		m.mode = modeGrid
+		m.setStatus(fmt.Sprintf("✓ Nothing to change: %s already serves %s in %s.", f, shown, dst.Name), false)
+		return m
+	}
+	return m.confirmEdit(plan,
+		fmt.Sprintf("Set %s to %s in %s?", f, shown, dst.Name),
+		fmt.Sprintf("Set %s to %s in %s", f, shown, dst.Name))
 }
 
 // confirmEdit shows the preview of a single-flag edit in the target environment.

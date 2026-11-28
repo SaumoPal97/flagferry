@@ -43,3 +43,32 @@ func TestValuesOfDifferentTypesAreNotEqual(t *testing.T) {
 		t.Error("Format is wrong")
 	}
 }
+
+func TestTypedValuesKeepTheFlagsType(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text    string
+		current *Value
+		want    *Value
+	}{
+		"number on a string flag":   {"50", StringValue("v1"), StringValue("50")},
+		"empty on a string flag":    {"", StringValue("v1"), StringValue("")},
+		"number on an integer flag": {" 75 ", IntValue(50), IntValue(75)},
+		"text on an integer flag":   {"many", IntValue(50), StringValue("many")},
+		"boolean flag":              {"False", BoolValue(true), BoolValue(false)},
+		"empty on an integer flag":  {"", IntValue(50), nil},
+		"new number":                {"20", nil, IntValue(20)},
+		"new boolean":               {"true", nil, BoolValue(true)},
+		"new text":                  {"v2", nil, StringValue("v2")},
+		"nothing":                   {"  ", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Given / When
+			got := ParseValue(tc.text, tc.current)
+
+			// Then
+			if !got.Equal(tc.want) {
+				t.Errorf("ParseValue(%q, %v) = %v, want %v", tc.text, tc.current, got, tc.want)
+			}
+		})
+	}
+}

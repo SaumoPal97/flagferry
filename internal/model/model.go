@@ -168,3 +168,45 @@ func DriftSummary(drifted, total int) string {
 	}
 	return fmt.Sprintf("%d of %d %s %s", drifted, total, noun, verb)
 }
+
+// ParseValue reads a value a user typed. The value keeps current's type when
+// the text fits it, so "50" stays a string on a string flag. Otherwise whole
+// numbers become integers, true/false booleans, and anything else a string.
+// Empty text means no value, except on a string flag, where it is "".
+func ParseValue(text string, current *Value) *Value {
+	trimmed := strings.TrimSpace(text)
+	if current != nil {
+		switch current.Type {
+		case TypeString:
+			return StringValue(text)
+		case TypeInteger:
+			if i, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+				return IntValue(i)
+			}
+		case TypeBoolean:
+			if b, ok := parseBool(trimmed); ok {
+				return BoolValue(b)
+			}
+		}
+	}
+	if trimmed == "" {
+		return nil
+	}
+	if i, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		return IntValue(i)
+	}
+	if b, ok := parseBool(trimmed); ok {
+		return BoolValue(b)
+	}
+	return StringValue(text)
+}
+
+func parseBool(s string) (bool, bool) {
+	switch strings.ToLower(s) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}

@@ -54,6 +54,12 @@ func press(m model, keys ...string) model {
 			msg = tea.KeyMsg{Type: tea.KeyDown}
 		case "space":
 			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "ctrl+u":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlU}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
@@ -362,5 +368,82 @@ func TestCancellingAToggleWritesNothing(t *testing.T) {
 	// Then
 	if m.status != "Cancelled. Nothing was written." || srv.Puts() != 0 {
 		t.Errorf("status %q, %d writes", m.status, srv.Puts())
+	}
+}
+
+func TestEditSetsANewValueInTheTargetEnvironment(t *testing.T) {
+	// Given new_checkout serves "v1" in Production
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "down", "e")
+
+	// Then
+	if m.mode != modeEdit || !strings.Contains(m.View(), "Set the value of new_checkout in Production") || !strings.Contains(m.View(), "> v1") {
+		t.Fatalf("no editor:\n%s", m.View())
+	}
+
+	// When
+	m = press(m, "ctrl+u", "v3", "enter")
+
+	// Then
+	if m.mode != modeConfirm || !strings.Contains(m.View(), `Set new_checkout to "v3" in Production?`) || !strings.Contains(m.View(), `"v1" → "v3"`) {
+		t.Fatalf("no confirmation:\n%s", m.View())
+	}
+
+	// When
+	m = press(m, "y")
+
+	// Then
+	if !strings.HasPrefix(m.status, `✓ Set new_checkout to "v3" in Production and verified.  Undo: flagferry import `) {
+		t.Errorf("status = %q", m.status)
+	}
+	prod := srv.Flag(flagsmithtest.Prod, flagsmithtest.NewCheckout).EnvironmentDefault
+	if prod.Value.Value != "v3" || prod.Enabled {
+		t.Errorf("Production = %+v, want off with value v3", prod)
+	}
+}
+
+func TestEditKeepsNumbersAsNumbers(t *testing.T) {
+	// Given search_results_limit is the integer 20 in Production
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "down", "down", "down", "e", "ctrl+u", "35", "enter", "y")
+
+	// Then
+	got := srv.Flag(flagsmithtest.Prod, flagsmithtest.SearchLimit).EnvironmentDefault.Value
+	if got.Type != "integer" || got.Value != "35" {
+		t.Errorf("value = %+v, want integer 35 (status %q)", got, m.status)
+	}
+}
+
+func TestEditWithoutChangingTheValueWritesNothing(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	m = press(m, "right", "down", "e", "enter")
+
+	// Then
+	if m.mode != modeGrid || m.status != `✓ Nothing to change: new_checkout already serves "v1" in Production.` || srv.Puts() != 0 {
+		t.Errorf("mode %d, status %q, %d writes", m.mode, m.status, srv.Puts())
+	}
+}
+
+func TestEscCancelsAnEditAndKeysAreTypedNotObeyed(t *testing.T) {
+	// Given
+	m, srv, _ := opened(t)
+
+	// When
+	typing := press(m, "e", "ctrl+u", "q")
+	cancelled := press(typing, "esc")
+
+	// Then
+	if typing.mode != modeEdit || typing.input.Value() != "q" {
+		t.Errorf("q should be typed into the value, mode %d, value %q", typing.mode, typing.input.Value())
+	}
+	if cancelled.mode != modeGrid || cancelled.status != "Edit cancelled. Nothing was written." || srv.Puts() != 0 {
+		t.Errorf("mode %d, status %q, %d writes", cancelled.mode, cancelled.status, srv.Puts())
 	}
 }
