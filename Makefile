@@ -1,4 +1,4 @@
-.PHONY: help build test coverage lint fmt vet install-hooks e2e demo demo-reset demo-down run
+.PHONY: help build test coverage lint fmt vet install-hooks e2e demo demo-reset demo-experiment-end demo-down run
 
 help: ## list targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -38,6 +38,9 @@ demo: ## start self-hosted Flagsmith with drifted demo data
 
 demo-reset: ## put the demo data back into its drifted state
 	docker compose -f demo/docker-compose.yml run --rm seed
+
+demo-experiment-end: ## end the demo's experiment and roll its winner out in Staging
+	docker compose -f demo/docker-compose.yml run --rm --no-deps seed end-experiment
 
 demo-down: ## stop the demo and delete its data
 	docker compose -f demo/docker-compose.yml down -v

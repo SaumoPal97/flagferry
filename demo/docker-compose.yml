@@ -14,6 +14,8 @@ x-flagsmith-env: &flagsmith-env
   FLAGSMITH_DOMAIN: localhost:${FLAGSMITH_PORT:-8000}
   DJANGO_SECRET_KEY: flagferry-demo-not-secret
   USE_POSTGRES_FOR_ANALYTICS: 'true'
+  # A/B tests end to end; the Flagsmith database (Postgres) stores the events.
+  EXPERIMENTATION_ENABLED: 'true'
 
 x-flagsmith-image: &flagsmith-image
   image: docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}

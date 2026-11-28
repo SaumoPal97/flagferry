@@ -62,6 +62,15 @@ expect_exit 1 ff diff new_checkout --from Development --to Production --fail-on-
 step "Refuses to write without --yes when not interactive"
 expect_exit 2 ff promote new_checkout --from Development --to Production </dev/null
 
+step "A running experiment keeps flagferry away from its flag"
+expect_exit 2 ff promote pricing_page_experiment --from Development --to Staging --yes
+expect_exit 2 ff promote pricing_page_experiment --from Staging --to Production --yes
+
+step "Ending the experiment rolls the winner out in Staging; promote ships it"
+"${compose[@]}" run --rm --no-deps seed end-experiment
+expect_exit 0 ff promote pricing_page_experiment --from Staging --to Production --yes --no-backup
+expect_exit 0 ff diff pricing_page_experiment --from Staging --to Production --fail-on-drift
+
 step "Export / check / import round trip"
 expect_exit 0 ff export --env Development -o "$work/dev.yaml"
 expect_exit 0 ff check "$work/dev.yaml" --env Development

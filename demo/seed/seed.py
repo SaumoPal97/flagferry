@@ -5,7 +5,10 @@ Creates (idempotently):
   * org       Flagferry Demo
   * project   Demo Shop  (re-created on every run, so the demo always starts drifted)
   * envs      Development, Staging, Production
+  * an experiment in Staging on pricing_page_experiment, with simulated shoppers
   * an Admin (organisation) API key, written to /out/flagferry.env
+
+`seed.py end-experiment` ends that experiment and rolls its winner out in Staging.
 
 Only uses the Python standard library so it runs inside the Flagsmith image
 (or anywhere with python3):  FLAGSMITH_URL=http://localhost:8000 python3 seed.py
@@ -16,6 +19,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
@@ -39,7 +43,13 @@ class APIError(RuntimeError):
     pass
 
 
-def call(method: str, path: str, body: object | None = None, auth: str | None = None):
+def call(
+    method: str,
+    path: str,
+    body: object | None = None,
+    auth: str | None = None,
+    env_key: str | None = None,
+):
     url = path if path.startswith("http") else f"{BASE}{path}"
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url, data=data, method=method)
@@ -47,6 +57,8 @@ def call(method: str, path: str, body: object | None = None, auth: str | None = 
     req.add_header("Accept", "application/json")
     if auth:
         req.add_header("Authorization", auth)
+    if env_key:  # the SDK endpoints authenticate with an environment key
+        req.add_header("X-Environment-Key", env_key)
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             raw = resp.read()
@@ -155,6 +167,15 @@ def create_feature(
             for v in variants
         ]
     feature = call("POST", f"/api/v1/projects/{project_id}/features/", body, auth)
+    # The key labels a variant in experiment results; Flagsmith only takes it
+    # once the option exists.
+    for option in feature["multivariate_options"]:
+        call(
+            "PUT",
+            f"/api/v1/projects/{project_id}/features/{feature['id']}/mv-options/{option['id']}/",
+            {**option, "key": option["string_value"], "feature": feature["id"]},
+            auth,
+        )
     # variant value -> id, so flag states below can refer to variants by name
     feature["variant_ids"] = {o["string_value"]: o["id"] for o in feature["multivariate_options"]}
     return feature
@@ -328,6 +349,187 @@ def seed(auth: str, project_id: int) -> None:
         set_flag(auth, env, shipping, state(True, 499))
         set_flag(auth, env, banner, state(False, ""))
 
+    return {"envs": envs, "pricing": pricing}
+
+
+# ---------------------------------------------------------------------- experiment
+
+EXPERIMENT = "Annual or monthly plan first"
+METRIC_EVENT = "checkout_started"
+SHOPPERS = 800
+# How often each version of the pricing page leads to a checkout, for the
+# simulated shoppers: showing the annual plan first wins clearly. Each group
+# converts at exactly its rate, so the result is the same on every seed.
+CHECKOUT_RATE = {"control": 0.08, "annual_first": 0.20, "monthly_first": 0.07}
+
+
+def run_experiment(auth: str, env_key: str, pricing: dict) -> None:
+    """Run an A/B test on pricing_page_experiment in one environment with
+    Flagsmith Experimentation: Flagsmith picks each shopper's variant and
+    records their exposure and checkout, then computes the results."""
+    base = f"/api/v1/environments/{env_key}"
+    try:
+        # Self-hosted on Postgres: the Flagsmith database stores the events.
+        call(
+            "POST",
+            f"{base}/warehouse-connections/",
+            {
+                "warehouse_type": "postgres",
+                "name": "Flagsmith database",
+                "config": {"source": "flagsmith_database"},
+            },
+            auth,
+        )
+    except APIError as err:
+        print(f"skipping the experiment: Experimentation is not available ({err})", flush=True)
+        return
+    metric = call(
+        "POST",
+        f"{base}/experiment-metrics/",
+        {
+            "name": "Checkout started",
+            "aggregation": "occurrence",
+            "direction": "up",
+            "definition": {"version": 1, "event": METRIC_EVENT},
+        },
+        auth,
+    )
+    variant = pricing["variant_ids"]
+    experiment = call(
+        "POST",
+        f"{base}/experiments/",
+        {
+            "feature": pricing["id"],
+            "name": EXPERIMENT,
+            "hypothesis": "Showing the annual plan first gets more shoppers to start checkout.",
+            "metrics": [{"metric": metric["id"], "expected_direction": "increase"}],
+            "experiment_rollout": {
+                "enabled": True,
+                "rollout_percentage": 100,
+                "feature_state_value": {"type": "string", "value": "control"},
+                "multivariate_feature_state_values": [
+                    {
+                        "multivariate_feature_option": variant["annual_first"],
+                        "percentage_allocation": 34,
+                    },
+                    {
+                        "multivariate_feature_option": variant["monthly_first"],
+                        "percentage_allocation": 33,
+                    },
+                ],
+                "audience": {"match": "any", "segment_ids": []},
+            },
+        },
+        auth,
+    )
+    call("POST", f"{base}/experiments/{experiment['id']}/start/", auth=auth)
+
+    rng = random.Random(7)
+    events, served, last = [], {}, 0
+    for i in range(SHOPPERS):
+        shopper = f"shopper-{i:04d}"
+        # Ask Flagsmith which version this shopper sees, as an SDK would.
+        flags = call("GET", f"/api/v1/identities/?identifier={shopper}", env_key=env_key)["flags"]
+        seen = next(
+            f["feature_state_value"] for f in flags if f["feature"]["name"] == pricing["name"]
+        )
+        served[seen] = served.get(seen, 0) + 1
+        at = int(time.time() * 1000)
+        events.append(
+            {
+                "event": "$flag_exposure",
+                "feature_name": pricing["name"],
+                "identifier": shopper,
+                "value": seen,
+                "timestamp": at,
+            }
+        )
+        # The nth shopper of a group checks out when n x rate passes a whole number.
+        if int(served[seen] * CHECKOUT_RATE[seen]) > int((served[seen] - 1) * CHECKOUT_RATE[seen]):
+            last = at + rng.randint(1, 3000)  # checks out a moment after seeing the page
+            events.append({"event": METRIC_EVENT, "identifier": shopper, "timestamp": last})
+    for start in range(0, len(events), 500):
+        call("POST", "/api/v1/events/", {"events": events[start : start + 500]}, env_key=env_key)
+    # Results only count events up to now, so let the last checkout happen.
+    time.sleep(max(0, last / 1000 - time.time()))
+    split = ", ".join(f"{k} {v}" for k, v in sorted(served.items()))
+    print(
+        f"experiment '{EXPERIMENT}' running in Staging: {SHOPPERS} shoppers ({split})", flush=True
+    )
+
+
+def staging_experiment(auth: str) -> tuple[str, dict]:
+    org_id = ensure_org(auth)
+    project = next(
+        p
+        for p in results(call("GET", f"/api/v1/projects/?organisation={org_id}", auth=auth))
+        if p["name"] == PROJECT
+    )
+    envs = results(call("GET", f"/api/v1/environments/?project={project['id']}", auth=auth))
+    env_key = next(e["api_key"] for e in envs if e["name"] == "Staging")
+    page = call("GET", f"/api/v1/environments/{env_key}/experiments/?status=running", auth=auth)
+    running = results(page)
+    if not running:
+        sys.exit("no running experiment in Staging: run `make demo-reset` to start one")
+    return env_key, running[0]
+
+
+def experiment_results(auth: str, env_key: str, experiment_id: int) -> dict:
+    """Ask Flagsmith to (re)compute the results and wait for them."""
+    base = f"/api/v1/environments/{env_key}/experiments/{experiment_id}/results"
+    requested = time.time()
+    try:
+        call("POST", f"{base}/refresh/", auth=auth)
+    except APIError as err:  # refreshed in the last 5 minutes: use what is there
+        print(f"note: {err}", flush=True)
+        requested = 0
+    for _ in range(60):
+        got = (call("GET", f"{base}/", auth=auth) or {}).get("results") or {}
+        as_of = got.get("as_of")
+        if (
+            got
+            and got.get("payload")
+            and as_of
+            and (
+                requested == 0
+                or not got.get("refresh_requested_at")
+                or as_of >= got["refresh_requested_at"]
+            )
+        ):
+            return got["payload"]
+        time.sleep(2)
+    sys.exit("Flagsmith did not compute the experiment's results in time")
+
+
+def end_experiment() -> None:
+    """Read the experiment's results, end it and roll the winner out."""
+    wait_for_api()
+    auth = login()
+    env_key, experiment = staging_experiment(auth)
+    payload = experiment_results(auth, env_key, experiment["id"])
+    inference = payload["metrics"][0]["inference"]
+    chances = {k: v["chance_to_win"] for k, v in inference.items() if v}
+    for name, chance in sorted(chances.items(), key=lambda kv: -kv[1]):
+        print(f"  {name:<14} {chance:6.1%} chance to beat control", flush=True)
+    winner, chance = max(chances.items(), key=lambda kv: kv[1])
+    if chance < 0.95:
+        sys.exit(f"no clear winner yet (best: {winner} at {chance:.0%})")
+    option = next(
+        o["id"] for o in experiment["feature"]["multivariate_options"] if o["key"] == winner
+    )
+    call(
+        "POST",
+        f"/api/v1/environments/{env_key}/experiments/{experiment['id']}/complete/",
+        {"rollout_decision": "variant", "rollout_variant": option},
+        auth,
+    )
+    print(
+        f"\nEnded '{experiment['name']}': Staging now serves {winner} to everyone.\n"
+        "Ship it to Production:\n"
+        "  flagferry promote pricing_page_experiment --from Staging --to Production",
+        flush=True,
+    )
+
 
 def write_credentials(auth: str, org_id: int) -> str:
     key = call(
@@ -344,11 +546,15 @@ def write_credentials(auth: str, org_id: int) -> str:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["end-experiment"]:
+        end_experiment()
+        return
     wait_for_api()
     auth = login()
     org_id = ensure_org(auth)
     project_id = fresh_project(auth, org_id)
-    seed(auth, project_id)
+    seeded = seed(auth, project_id)
+    run_experiment(auth, seeded["envs"]["Staging"], seeded["pricing"])
     write_credentials(auth, org_id)
     print(
         f"""
