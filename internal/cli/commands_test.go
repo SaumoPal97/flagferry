@@ -527,3 +527,27 @@ func TestExportNotesAFlagInAnExperiment(t *testing.T) {
 		t.Errorf("exit %d, stderr: %s", got.code, got.stderr)
 	}
 }
+
+func TestAReleaseHoldsBackOnlyTheFlagInAnExperiment(t *testing.T) {
+	// Given Production runs an experiment on pricing_page_experiment
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Prod, flagsmithtest.Pricing, "Annual or monthly first")
+
+	// When everything that differs is promoted to Production
+	got := flagferry(t, srv, "promote", "--all", "--from", "Development", "--to", "Production", "--yes", "--no-backup")
+
+	// Then the release goes ahead and the experiment's flag is left alone
+	if got.code != ExitOK {
+		t.Fatalf("exit %d\n%s\n%s", got.code, got.stdout, got.stderr)
+	}
+	want := `⚗ pricing_page_experiment  held back: Production is running the experiment "Annual or monthly first" on it`
+	if !strings.Contains(got.stdout, want) || !strings.Contains(got.stdout, "1 flag held back") {
+		t.Errorf("stdout is missing the held-back flag:\n%s", got.stdout)
+	}
+	if srv.Puts() != 2 {
+		t.Errorf("%d writes, want 2 (new_checkout, search_results_limit)", srv.Puts())
+	}
+	if strings.Contains(got.stdout, "pricing_page_experiment  updated") {
+		t.Errorf("the experiment's flag was written:\n%s", got.stdout)
+	}
+}

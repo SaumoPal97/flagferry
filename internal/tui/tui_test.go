@@ -483,3 +483,29 @@ func TestAFlagInAnExperimentIsMarkedAndLeftAlone(t *testing.T) {
 		t.Errorf("%d writes, want none", srv.Puts())
 	}
 }
+
+func TestPromotingEverythingHoldsBackTheFlagInAnExperiment(t *testing.T) {
+	// Given Production runs an experiment on pricing_page_experiment
+	m, srv, _ := openedWith(t, func(srv *flagsmithtest.Server) {
+		srv.StartExperiment(flagsmithtest.Prod, flagsmithtest.Pricing, "Annual or monthly first")
+	})
+
+	// When every flag that differs in Production is marked and previewed
+	m = press(m, "right", "a", "p")
+
+	// Then the preview says the flag is held back
+	if view := m.View(); !strings.Contains(view, `⚗ pricing_page_experiment  held back: Production is running the experiment "Annual or monthly first" on it`) {
+		t.Errorf("preview is missing the held-back flag:\n%s", view)
+	}
+
+	// When the promotion is applied
+	m = press(m, "y")
+
+	// Then the rest is promoted and the experiment's flag is left alone
+	if !strings.HasPrefix(m.status, "✓ Promoted 2 flag(s) to Production and verified. ⚗ Held back, in an experiment: pricing_page_experiment.") {
+		t.Errorf("status = %q", m.status)
+	}
+	if srv.Puts() != 2 {
+		t.Errorf("%d writes, want 2", srv.Puts())
+	}
+}

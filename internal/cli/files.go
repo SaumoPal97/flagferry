@@ -119,8 +119,11 @@ flag differs. Use it in CI to make sure what's in Git is what's live.`,
 			}
 			out := cmd.OutOrStdout()
 			p := styles(out)
-			writes, failures := printPlans(out, p, plans)
+			writes, failures, held := printPlans(out, p, plans)
 			fmt.Fprintln(out)
+			if held > 0 {
+				fmt.Fprintln(out, p.dim.Render(fmt.Sprintf("Not checked: %s in a running experiment, so Flagsmith manages its split for now.", plural(held, "flag"))))
+			}
 			switch {
 			case failures > 0:
 				return &exitError{code: ExitError, msg: fmt.Sprintf("%s in %s can't be compared", plural(failures, "flag"), args[0])}

@@ -35,10 +35,14 @@ func (o *writeOpts) register(cmd *cobra.Command) {
 
 func defaultBackupDir() string { return promote.DefaultBackupDir() }
 
-// printPlans shows what each plan would do and returns how many will write.
-func printPlans(out io.Writer, p palette, plans []*promote.Plan) (writes, failures int) {
+// printPlans shows what each plan would do and returns how many will write,
+// how many can't be planned and how many are held back by an experiment.
+func printPlans(out io.Writer, p palette, plans []*promote.Plan) (writes, failures, held int) {
 	for _, pl := range plans {
 		switch {
+		case pl.Held():
+			held++
+			fmt.Fprintf(out, "%s %s  %s\n", p.hl.Render("⚗"), p.bold.Render(pl.Feature), p.dim.Render(promote.HeldReason(pl.Err)))
 		case pl.Err != nil:
 			failures++
 			fmt.Fprintf(out, "%s %s  %s\n", p.bad.Render("✗"), p.bold.Render(pl.Feature), p.bad.Render(pl.Err.Error()))
@@ -51,7 +55,7 @@ func printPlans(out io.Writer, p palette, plans []*promote.Plan) (writes, failur
 			printChanges(out, p, pl.Changes, "    ")
 		}
 	}
-	return writes, failures
+	return writes, failures, held
 }
 
 // applyPlans previews, confirms, backs up, applies and verifies.
@@ -59,11 +63,19 @@ func applyPlans(cmd *cobra.Command, w *workspace.Workspace, plans []*promote.Pla
 	out := cmd.OutOrStdout()
 	p := styles(out)
 
-	writes, failures := printPlans(out, p, plans)
+	writes, failures, held := printPlans(out, p, plans)
 	fmt.Fprintln(out)
 	if writes == 0 {
 		if failures > 0 {
 			return &exitError{code: ExitError, msg: fmt.Sprintf("%s could not be planned", plural(failures, "flag"))}
+		}
+		if held > 0 {
+			for _, pl := range plans {
+				if pl.Held() {
+					fmt.Fprintln(out, pl.Err.Error()+".")
+				}
+			}
+			return &exitError{code: ExitError, msg: fmt.Sprintf("nothing promoted: %s held back while an experiment runs", plural(held, "flag"))}
 		}
 		fmt.Fprintln(out, p.good.Render("✓ Nothing to do — "+target.Name+" already matches."))
 		return nil
@@ -100,6 +112,11 @@ func applyPlans(cmd *cobra.Command, w *workspace.Workspace, plans []*promote.Pla
 		switch {
 		case pl.NoOp():
 			continue
+		case pl.Held():
+			continue // shown in the preview
+		case r.Err != nil && promote.HeldBack(r.Err): // an experiment started after the preview
+			held++
+			fmt.Fprintf(out, "%s %s  %s\n", p.hl.Render("⚗"), pl.Feature, p.dim.Render(promote.HeldReason(r.Err)))
 		case r.Err != nil && errors.Is(r.Err, promote.ErrStale):
 			failed++
 			fmt.Fprintf(out, "%s %s  %s\n", p.bad.Render("✗"), pl.Feature, p.bad.Render("skipped: "+r.Err.Error()))
@@ -113,6 +130,9 @@ func applyPlans(cmd *cobra.Command, w *workspace.Workspace, plans []*promote.Pla
 		default:
 			fmt.Fprintf(out, "%s %s  %s\n", p.good.Render("✓"), pl.Feature, p.dim.Render("updated in "+target.Name+" and verified"))
 		}
+	}
+	if held > 0 {
+		fmt.Fprintf(out, "%s %s\n", p.hl.Render("⚗"), p.dim.Render(fmt.Sprintf("%s held back: an experiment is running on it. Promote it once the experiment ends.", plural(held, "flag"))))
 	}
 	if failed > 0 || failures > 0 {
 		return &exitError{code: ExitError, msg: fmt.Sprintf("%s failed", plural(failed+failures, "flag"))}

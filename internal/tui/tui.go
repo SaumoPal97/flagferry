@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/cursor"
@@ -393,20 +394,27 @@ func (m model) openConfirm() model {
 		features = []string{f}
 	}
 	var plans []*promote.Plan
-	writes := 0
+	writes, held := 0, 0
 	for _, f := range features {
 		p := promote.Between(m.w, f, m.srcEnv(), m.dstEnv())
-		if !p.NoOp() {
+		switch {
+		case p.Held():
+			held++
+		case !p.NoOp():
 			writes++
 		}
 		plans = append(plans, p)
 	}
-	if writes == 0 {
+	if writes == 0 && held == 0 {
 		m.setStatus(fmt.Sprintf("✓ Already in sync: %s matches %s.", m.dstEnv().Name, m.srcEnv().Name), false)
 		return m
 	}
 	if len(plans) == 1 && plans[0].Err != nil {
 		m.setStatus("✗ "+plans[0].Err.Error()+".", true)
+		return m
+	}
+	if writes == 0 {
+		m.setStatus(fmt.Sprintf("⚗ Nothing to promote: %d flag(s) held back while an experiment runs on them.", held), true)
 		return m
 	}
 	m.plans, m.planScroll, m.mode = plans, 0, modeConfirm
@@ -550,9 +558,12 @@ func (m model) applied(msg appliedMsg) model {
 	}
 	ok, failed := 0, 0
 	var firstErr string
+	var held []string
 	for _, r := range msg.results {
 		switch {
 		case r.Plan.NoOp():
+		case r.Err != nil && promote.HeldBack(r.Err):
+			held = append(held, r.Plan.Feature)
 		case r.Err != nil || !r.Verified:
 			failed++
 			if firstErr == "" {
@@ -579,7 +590,11 @@ func (m model) applied(msg appliedMsg) model {
 		if m.doneMsg != "" {
 			done = m.doneMsg
 		}
-		m.setStatus(fmt.Sprintf("✓ %s and verified.%s", done, undo), false)
+		note := ""
+		if len(held) > 0 {
+			note = fmt.Sprintf(" ⚗ Held back, in an experiment: %s.", strings.Join(held, ", "))
+		}
+		m.setStatus(fmt.Sprintf("✓ %s and verified.%s%s", done, note, undo), false)
 	}
 	return m.clamp()
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/SaumoPal97/flagferry/internal/diff"
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
 	fm "github.com/SaumoPal97/flagferry/internal/model"
+	"github.com/SaumoPal97/flagferry/internal/promote"
 )
 
 var (
@@ -297,6 +298,8 @@ func (m model) confirmLines(height int) []string {
 	var body []string
 	for _, p := range m.plans {
 		switch {
+		case p.Held():
+			body = append(body, sMark.Render("⚗ ")+sBold.Render(p.Feature)+sDim.Render("  "+promote.HeldReason(p.Err)))
 		case p.Err != nil:
 			body = append(body, sBad.Render("✗ "+p.Feature+"  "+p.Err.Error()))
 		case p.NoOp():

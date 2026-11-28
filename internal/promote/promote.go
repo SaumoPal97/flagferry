@@ -45,6 +45,31 @@ func (e *ExperimentError) Error() string {
 
 func (e *ExperimentError) Unwrap() error { return ErrExperiment }
 
+// Reason says in a few words why the flag is held back.
+func (e *ExperimentError) Reason() string {
+	switch e.Experiment.Status {
+	case flagsmith.ExperimentPaused:
+		return fmt.Sprintf("held back: %s has the paused experiment %q on it", e.Env, e.Experiment.Name)
+	case flagsmith.ExperimentCreated:
+		return fmt.Sprintf("held back: %s has the experiment %q on it, not started yet", e.Env, e.Experiment.Name)
+	}
+	return fmt.Sprintf("held back: %s is running the experiment %q on it", e.Env, e.Experiment.Name)
+}
+
+// HeldBack reports whether err means a flag was left alone because an
+// experiment manages it. That is deliberate, not a failure: the rest of a
+// promotion goes ahead.
+func HeldBack(err error) bool { return errors.Is(err, ErrExperiment) }
+
+// HeldReason is the short reason for a held-back flag, or err's message.
+func HeldReason(err error) string {
+	var e *ExperimentError
+	if errors.As(err, &e) {
+		return e.Reason()
+	}
+	return err.Error()
+}
+
 func experimentErr(w *workspace.Workspace, feature string, env flagsmith.Environment, source bool) error {
 	if exp, ok := w.Experiment(env, feature); ok {
 		return &ExperimentError{Feature: feature, Env: env.Name, Experiment: exp, Source: source}
@@ -68,6 +93,9 @@ type Plan struct {
 
 // NoOp reports whether the target already matches.
 func (p *Plan) NoOp() bool { return p.Err == nil && len(p.Changes) == 0 }
+
+// Held reports whether the flag is held back because an experiment manages it.
+func (p *Plan) Held() bool { return p.Err != nil && HeldBack(p.Err) }
 
 // Between plans promoting a feature from one loaded environment to another.
 func Between(w *workspace.Workspace, feature string, from, to flagsmith.Environment) *Plan {
