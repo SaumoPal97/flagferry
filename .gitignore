@@ -10,3 +10,6 @@
 .DS_Store
 .idea/
 .vscode/
+/coverage.out
+/coverage.html
+__pycache__/

@@ -14,18 +14,30 @@ trap 'rm -rf "$work"' EXIT
 
 step() { printf '\n\033[1m▶ %s\033[0m\n' "$*"; }
 expect_exit() { # expect_exit <code> <command...>
-  local want=$1; shift
-  set +e; "$@" >"$work/out" 2>&1; local got=$?; set -e
-  if [[ $got -ne $want ]]; then
-    cat "$work/out"; echo "✗ expected exit $want, got $got: $*"; exit 1
-  fi
-  echo "✓ exit $got: ${*:1:4}…"
+	local want=$1
+	shift
+	set +e
+	"$@" >"$work/out" 2>&1
+	local got=$?
+	set -e
+	if [[ $got -ne $want ]]; then
+		cat "$work/out"
+		echo "✗ expected exit $want, got $got: $*"
+		exit 1
+	fi
+	echo "✓ exit $got: ${*:1:4}…"
 }
 
 step "Starting self-hosted Flagsmith and seeding demo data"
 "${compose[@]}" up -d
-"${compose[@]}" wait seed >/dev/null || { "${compose[@]}" logs seed; exit 1; }
-set -a; source demo/out/flagferry.env; set +a
+"${compose[@]}" wait seed >/dev/null || {
+	"${compose[@]}" logs seed
+	exit 1
+}
+set -a
+# shellcheck source=/dev/null # written by the seed at run time
+source demo/out/flagferry.env
+set +a
 
 step "Building flagferry"
 go build -o "$work/flagferry" .
@@ -64,7 +76,10 @@ expect_exit 0 ff diff --fail-on-drift
 
 step "Re-seeding the demo"
 "${compose[@]}" run --rm seed >/dev/null 2>&1
-set -a; source demo/out/flagferry.env; set +a
+set -a
+# shellcheck source=/dev/null # written by the seed at run time
+source demo/out/flagferry.env
+set +a
 expect_exit 1 "$work/flagferry" diff --fail-on-drift
 
 printf '\n\033[32m✓ end-to-end OK\033[0m\n'

@@ -1,0 +1,6 @@
+# Lint and format settings for the demo seed script (demo/seed/seed.py).
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "BLE", "S110"]

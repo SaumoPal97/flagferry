@@ -13,6 +13,7 @@ Only uses the Python standard library so it runs inside the Flagsmith image
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -66,9 +67,10 @@ def wait_for_api(timeout: int = 600) -> None:
             with urllib.request.urlopen(f"{BASE}/health/liveness/", timeout=5) as resp:
                 if resp.status == 200:
                     return
-        except Exception:
-            pass
-        print("waiting for Flagsmith API ...", flush=True)
+        except (OSError, http.client.HTTPException) as err:
+            print(f"waiting for Flagsmith API ... ({err})", flush=True)
+        else:
+            print("waiting for Flagsmith API ...", flush=True)
         time.sleep(3)
     sys.exit("Flagsmith API did not become healthy in time")
 
@@ -133,7 +135,14 @@ def create_segment(auth: str, project_id: int, name: str, prop: str, op: str, va
     return call("POST", f"/api/v1/projects/{project_id}/segments/", body, auth)["id"]
 
 
-def create_feature(auth: str, project_id: int, name: str, description: str, initial_value=None, variants=()):
+def create_feature(
+    auth: str,
+    project_id: int,
+    name: str,
+    description: str,
+    initial_value=None,
+    variants=(),
+):
     body = {
         "name": name,
         "description": description,
@@ -142,7 +151,8 @@ def create_feature(auth: str, project_id: int, name: str, description: str, init
     }
     if variants:
         body["multivariate_options"] = [
-            {"type": "unicode", "string_value": v, "default_percentage_allocation": 0} for v in variants
+            {"type": "unicode", "string_value": v, "default_percentage_allocation": 0}
+            for v in variants
         ]
     feature = call("POST", f"/api/v1/projects/{project_id}/features/", body, auth)
     # variant value -> id, so flag states below can refer to variants by name
@@ -181,51 +191,104 @@ def set_flag(auth, env_key, feature, default, overrides=()):
     def resolve(s):
         s = dict(s)
         if "variants" in s:
-            s["variants"] = [{"id": feature["variant_ids"][k], "weight": w} for k, w in s["variants"].items()]
+            s["variants"] = [
+                {"id": feature["variant_ids"][k], "weight": w} for k, w in s["variants"].items()
+            ]
         return s
 
     body = {
         "environment_default": resolve(default),
         "segment_overrides": [
-            {"segment": {"id": seg}, "priority": i, **resolve(s)} for i, (seg, s) in enumerate(overrides)
+            {"segment": {"id": seg}, "priority": i, **resolve(s)}
+            for i, (seg, s) in enumerate(overrides)
         ],
     }
-    call("PUT", f"/api/__future__/environments/{env_key}/features/{feature['id']}/", body, auth)
+    call(
+        "PUT",
+        f"/api/__future__/environments/{env_key}/features/{feature['id']}/",
+        body,
+        auth,
+    )
 
 
 def seed(auth: str, project_id: int) -> None:
     envs = {
-        name: call("POST", "/api/v1/environments/", {"name": name, "project": project_id}, auth)["api_key"]
+        name: call("POST", "/api/v1/environments/", {"name": name, "project": project_id}, auth)[
+            "api_key"
+        ]
         for name in ENVS
     }
     dev, stg, prd = envs["Development"], envs["Staging"], envs["Production"]
 
     seg = {
-        "beta_testers": create_segment(auth, project_id, "beta_testers", "email", "REGEX", r".*@beta\.example$"),
+        "beta_testers": create_segment(
+            auth, project_id, "beta_testers", "email", "REGEX", r".*@beta\.example$"
+        ),
         "india": create_segment(auth, project_id, "india", "country", "EQUAL", "IN"),
-        "internal_staff": create_segment(auth, project_id, "internal_staff", "is_staff", "EQUAL", "true"),
-        "power_users": create_segment(auth, project_id, "power_users", "orders", "GREATER_THAN", "10"),
+        "internal_staff": create_segment(
+            auth, project_id, "internal_staff", "is_staff", "EQUAL", "true"
+        ),
+        "power_users": create_segment(
+            auth, project_id, "power_users", "orders", "GREATER_THAN", "10"
+        ),
     }
 
-    f = lambda *a, **kw: create_feature(auth, project_id, *a, **kw)  # noqa: E731
+    def f(*a, **kw):
+        return create_feature(auth, project_id, *a, **kw)
 
-    # 1. The hero: carefully configured in Development, half-copied to Staging, absent in Production.
+    # 1. The hero: configured in Development, half-copied to Staging, absent in Production.
     checkout = f("new_checkout", "One-page checkout rewrite", "v1")
-    set_flag(auth, dev, checkout, state(True, "v2"), [
-        (seg["internal_staff"], state(True, "v2-debug")),
-        (seg["beta_testers"], state(True, "v2")),
-        (seg["india"], state(True, "v2-upi-first")),
-    ])
-    set_flag(auth, stg, checkout, state(True, "v2"), [(seg["beta_testers"], state(True, "v2"))])
+    set_flag(
+        auth,
+        dev,
+        checkout,
+        state(True, "v2"),
+        [
+            (seg["internal_staff"], state(True, "v2-debug")),
+            (seg["beta_testers"], state(True, "v2")),
+            (seg["india"], state(True, "v2-upi-first")),
+        ],
+    )
+    set_flag(
+        auth,
+        stg,
+        checkout,
+        state(True, "v2"),
+        [(seg["beta_testers"], state(True, "v2"))],
+    )
     set_flag(auth, prd, checkout, state(False, "v1"))
 
     # 2. A/B test with different weights everywhere.
-    pricing = f("pricing_page_experiment", "Which plan to show first", "control",
-                variants=["annual_first", "monthly_first"])
-    set_flag(auth, dev, pricing, state(True, "control", {"annual_first": 34, "monthly_first": 33}),
-             [(seg["internal_staff"], state(True, "control", {"annual_first": 100, "monthly_first": 0}))])
-    set_flag(auth, stg, pricing, state(True, "control", {"annual_first": 50, "monthly_first": 0}))
-    set_flag(auth, prd, pricing, state(False, "control", {"annual_first": 0, "monthly_first": 0}))
+    pricing = f(
+        "pricing_page_experiment",
+        "Which plan to show first",
+        "control",
+        variants=["annual_first", "monthly_first"],
+    )
+    set_flag(
+        auth,
+        dev,
+        pricing,
+        state(True, "control", {"annual_first": 34, "monthly_first": 33}),
+        [
+            (
+                seg["internal_staff"],
+                state(True, "control", {"annual_first": 100, "monthly_first": 0}),
+            )
+        ],
+    )
+    set_flag(
+        auth,
+        stg,
+        pricing,
+        state(True, "control", {"annual_first": 50, "monthly_first": 0}),
+    )
+    set_flag(
+        auth,
+        prd,
+        pricing,
+        state(False, "control", {"annual_first": 0, "monthly_first": 0}),
+    )
 
     # 3. Simple value drift.
     color = f("checkout_button_color", "Primary CTA colour", "blue")
@@ -248,8 +311,13 @@ def seed(auth: str, project_id: int) -> None:
     sale = f("holiday_sale_banner", "Homepage sale banner", "")
     set_flag(auth, dev, sale, state(False, ""))
     set_flag(auth, stg, sale, state(False, ""))
-    set_flag(auth, prd, sale, state(True, "Flat 50% off today"),
-             [(seg["india"], state(True, "Flat 50% off + free UPI cashback"))])
+    set_flag(
+        auth,
+        prd,
+        sale,
+        state(True, "Flat 50% off today"),
+        [(seg["india"], state(True, "Flat 50% off + free UPI cashback"))],
+    )
 
     # 6. Flags that are already in sync everywhere.
     dark = f("dark_mode", "Dark theme toggle")
@@ -262,8 +330,12 @@ def seed(auth: str, project_id: int) -> None:
 
 
 def write_credentials(auth: str, org_id: int) -> str:
-    key = call("POST", f"/api/v1/organisations/{org_id}/master-api-keys/",
-               {"name": "flagferry-demo", "is_admin": True}, auth)["key"]
+    key = call(
+        "POST",
+        f"/api/v1/organisations/{org_id}/master-api-keys/",
+        {"name": "flagferry-demo", "is_admin": True},
+        auth,
+    )["key"]
     os.makedirs(OUT_DIR, exist_ok=True)
     path = os.path.join(OUT_DIR, "flagferry.env")
     with open(path, "w") as fh:
@@ -280,7 +352,7 @@ def main() -> None:
     write_credentials(auth, org_id)
     print(
         f"""
-Seeded project '{PROJECT}' with environments {', '.join(ENVS)}.
+Seeded project '{PROJECT}' with environments {", ".join(ENVS)}.
 
   Dashboard : {PUBLIC_URL}   ({EMAIL} / {PASSWORD})
   API key   : written to demo/out/flagferry.env

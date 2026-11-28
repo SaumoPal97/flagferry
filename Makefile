@@ -1,13 +1,30 @@
-.PHONY: build test vet e2e demo demo-reset demo-down run
+.PHONY: help build test coverage lint fmt vet install-hooks e2e demo demo-reset demo-down run
+
+help: ## list targets
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-14s %s\n", $$1, $$2}'
 
 build: ## build ./flagferry
 	go build -o flagferry .
 
-test: ## unit tests
-	go test ./...
+test: ## unit tests with the race detector
+	go test -race ./...
+
+coverage: ## unit tests with a coverage report (coverage.out, coverage.html)
+	go test -covermode=atomic -coverpkg=./... -coverprofile=coverage.out ./...
+	go tool cover -html=coverage.out -o coverage.html
+	@go tool cover -func=coverage.out | tail -1
+
+lint: ## golangci-lint and every pre-commit hook
+	pre-commit run --all-files
+
+fmt: ## format Go code
+	golangci-lint fmt ./...
 
 vet:
 	go vet ./... && go vet -tags integration ./...
+
+install-hooks: ## install the git hooks (needs pre-commit or prek)
+	pre-commit install --hook-type pre-commit --hook-type pre-push
 
 e2e: ## end-to-end against the demo stack (needs Docker)
 	scripts/e2e.sh
