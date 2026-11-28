@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions about Flagsmith itself
+    url: https://discord.gg/hFhxNtXzgm
+    about: The Flagsmith community Discord is the place for questions about Flagsmith.

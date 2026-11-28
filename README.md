@@ -1,5 +1,8 @@
 # flagferry
 
+[![Build and Test](https://github.com/SaumoPal97/flagferry/actions/workflows/pull-request.yml/badge.svg)](https://github.com/SaumoPal97/flagferry/actions/workflows/pull-request.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Diff and promote Flagsmith feature flags between environments, segment overrides and A/B weights included.**
 
 You configure a flag carefully in Development: on for beta testers, a different
@@ -86,6 +89,9 @@ The Flagsmith dashboard is at <http://localhost:8000> (`demo@flagferry.dev` /
 `make demo-down` removes it.
 
 ## Use it with your own Flagsmith
+
+Download a binary for Linux, macOS or Windows from the
+[latest release](https://github.com/SaumoPal97/flagferry/releases/latest), or build it with Go:
 
 ```sh
 go install github.com/SaumoPal97/flagferry@latest
@@ -229,11 +235,19 @@ applied to another project with the same feature, segment and variant names.
 
 ## Development
 
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short:
+
 ```sh
-make test     # unit tests (fake Flagsmith servers)
-make e2e      # end-to-end against the dockerised self-hosted Flagsmith
-make vet
+make install-hooks  # pre-commit hooks: golangci-lint, shellcheck, ruff, …
+make test           # unit tests, against an in-memory Flagsmith
+make coverage       # coverage report (coverage.html)
+make lint           # every linter and formatter
+make e2e            # end-to-end against the dockerised self-hosted Flagsmith
 ```
+
+The tooling mirrors Flagsmith's own Go repositories: golangci-lint with their
+linter set, pre-commit hooks, CI on Linux, macOS and Windows, Renovate, and
+releases through release-please and GoReleaser.
 
 ```
 main.go                  entrypoint
@@ -243,6 +257,7 @@ internal/workspace       loads a project; name ⇄ id catalog
 internal/diff            change-by-change comparison
 internal/promote         plan → stale check → atomic write → verify; backups
 internal/manifest        YAML format
+internal/flagsmithtest   in-memory Flagsmith for tests
 internal/cli             cobra commands
 internal/tui             Bubble Tea interactive view
 demo/                    docker-compose + seed for self-hosted Flagsmith

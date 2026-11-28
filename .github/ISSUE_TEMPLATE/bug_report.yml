@@ -1,0 +1,61 @@
+name: Bug report 🐛
+description: Report a bug or unexpected behaviour in flagferry
+labels: [bug]
+
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for contributing to flagferry! ✊
+
+  - type: checkboxes
+    id: flagsmith
+    attributes:
+      label: Which Flagsmith are you using?
+      options:
+        - label: Self-hosted with Docker
+        - label: Self-hosted with Kubernetes
+        - label: Flagsmith Cloud (SaaS)
+        - label: Some other way (add details below)
+
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The output of `flagferry --version`, and your Flagsmith version.
+      placeholder: flagferry version 0.1.0, Flagsmith 2.295.2
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The commands you ran, or the keys you pressed in the interactive view. Never paste your API key.
+      placeholder: |
+        1. flagferry promote new_checkout --to Production
+        2. …
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behaviour
+    attributes:
+      label: Expected behaviour
+      description: A clear and concise description of what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: What flagferry printed. Remove anything sensitive.
+      render: shell
