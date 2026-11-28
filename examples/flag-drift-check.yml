@@ -1,0 +1,30 @@
+# Example: fail a pull request (or a nightly run) when Production no longer
+# matches the flag configuration committed to the repository.
+#
+# 1. Export once and commit it:   flagferry export --env Production -o flags/production.yaml
+# 2. Add FLAGSMITH_API_KEY (an organisation Admin API key) as a repository secret.
+# 3. Copy this file to .github/workflows/flag-drift-check.yml
+name: flag drift check
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * *"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      FLAGSMITH_API_URL: https://flagsmith.example.com   # your self-hosted instance
+      FLAGSMITH_API_KEY: ${{ secrets.FLAGSMITH_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go install github.com/SaumoPal97/flagferry@latest
+      # Exit 1 (job fails) if any flag in the file differs from what Production serves.
+      - run: flagferry check flags/production.yaml --env Production --project "My Project"
+
+      # Or: keep two environments in lock-step.
+      # - run: flagferry diff --from Staging --to Production --fail-on-drift --project "My Project"
