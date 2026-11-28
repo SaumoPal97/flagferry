@@ -60,7 +60,7 @@ func (m model) View() string {
 		if d == 0 {
 			right = sGood.Render(fmt.Sprintf("✓ all %d flags match %s", len(m.w.FeatureNames()), m.srcEnv().Name))
 		} else {
-			right = sWarn.Render(fmt.Sprintf("⚠ %d of %d flags differ from %s", d, len(m.w.FeatureNames()), m.srcEnv().Name))
+			right = sWarn.Render(fmt.Sprintf("⚠ %s from %s", fm.DriftSummary(d, len(m.w.FeatureNames())), m.srcEnv().Name))
 		}
 	}
 	gap := max(2, m.width-lipgloss.Width(left)-lipgloss.Width(right))

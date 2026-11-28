@@ -155,3 +155,16 @@ func truncate(s string, n int) string {
 	}
 	return string(r[:n-1]) + "…"
 }
+
+// DriftSummary reads "1 of 9 flags differs" or "3 of 9 flags differ": the noun
+// follows the total and the verb follows the number that differ.
+func DriftSummary(drifted, total int) string {
+	noun, verb := "flags", "differ"
+	if total == 1 {
+		noun = "flag"
+	}
+	if drifted == 1 {
+		verb = "differs"
+	}
+	return fmt.Sprintf("%d of %d %s %s", drifted, total, noun, verb)
+}

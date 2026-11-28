@@ -11,6 +11,7 @@ import (
 
 	"github.com/SaumoPal97/flagferry/internal/diff"
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
+	"github.com/SaumoPal97/flagferry/internal/model"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
 
@@ -267,7 +268,7 @@ func printSummary(out io.Writer, p palette, r report) {
 		fmt.Fprintln(out, p.good.Render(msg))
 		return
 	}
-	fmt.Fprintln(out, p.warn.Render(fmt.Sprintf("⚠ %d of %s differ from %s.", r.Drifted, plural(len(r.Flags), "flag"), r.Source)))
+	fmt.Fprintln(out, p.warn.Render(fmt.Sprintf("⚠ %s from %s.", model.DriftSummary(r.Drifted, len(r.Flags)), r.Source)))
 }
 
 func mustEnv(w *workspace.Workspace, name string) flagsmith.Environment {
