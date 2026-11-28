@@ -55,6 +55,13 @@ requests in Flagsmith's tracker:
 - [Flagsmith#7072](https://github.com/Flagsmith/flagsmith/issues/7072): *Export/import single feature configurations for cross-environment migration* ("our developers are seriously struggling")
 - [Flagsmith#1472](https://github.com/Flagsmith/flagsmith/issues/1472): *Sync segment overrides across all environments*
 
+Comparing A/B tests is subtle too. Until mid-2026 Flagsmith's own compare view
+didn't notice when two environments split a flag's variants differently
+([Flagsmith#7619](https://github.com/Flagsmith/flagsmith/issues/7619), fixed in
+[#7635](https://github.com/Flagsmith/flagsmith/pull/7635); see also
+[#543](https://github.com/Flagsmith/flagsmith/issues/543)). flagferry compares
+variant weights, segment overrides and their order.
+
 What exists today (checked against Flagsmith 2.295 and flagsmith-cli 2.0):
 
 | | Compare | Apply to an existing env | Segment overrides |
@@ -87,8 +94,8 @@ set -a; source demo/out/flagferry.env; set +a
 
 The Flagsmith dashboard is at <http://localhost:8000> (`demo@flagferry.dev` /
 `Ferry-Demo-2026!`). Open it next to flagferry to watch promotions land.
-`make demo-reset` puts the demo data back into its drifted state, and
-`make demo-down` removes it.
+`make demo-reset` puts the demo data back into its drifted state (with a fresh
+experiment running in Staging), and `make demo-down` removes it.
 
 ## Use it with your own Flagsmith
 
@@ -139,8 +146,37 @@ Exit codes: `0` ok · `1` drift found (`--fail-on-drift`, `check`) · `2` error.
 Toggling and editing write the same way a promotion does: preview, backup,
 stale check, atomic write and read-back.
 
-Cells read `= …` when they match the source and a yellow `≠ …` when they don't.
-The panel underneath shows both states and the exact changes the target needs.
+Cells read `= …` when they match the source, a yellow `≠ …` when they don't, and
+`⚗ …` when an experiment is running on the flag there. The panel underneath shows
+both states and the exact changes the target needs.
+
+## A/B tests and experiments
+
+flagferry works alongside [Flagsmith Experimentation](https://docs.flagsmith.com/experimentation).
+While an experiment runs on a flag in an environment, Flagsmith manages that flag's
+split there: it sets the default's variant weights to 0 and serves the variants
+through a hidden rollout segment. Copying a configuration into that environment
+would spoil the experiment, and copying one out of it would copy the experiment's
+split instead of the flag's. So flagferry:
+
+- marks the flag with `⚗` in that environment, in the grid and the interactive view,
+  and names the experiment in `diff` (and in `diff --json`)
+- refuses to promote, import, toggle or edit the flag there, and to promote it
+  *from* there, until the experiment ends
+- checks again right before writing, so an experiment started after the preview
+  still stops the write
+- leaves the experiment's rollout override out of every diff
+
+When you end the experiment and roll out the winner, Flagsmith serves it at 100%
+in that environment, and `flagferry promote` ships it to the next one like any
+other change. The demo runs one:
+
+```sh
+make demo                  # Staging runs "Annual or monthly plan first" on 800 simulated shoppers
+./flagferry diff pricing_page_experiment   # ⚗ Staging is running the experiment …
+make demo-experiment-end   # reads Flagsmith's results, ends the experiment, rolls out annual_first
+./flagferry promote pricing_page_experiment --from Staging --to Production
+```
 
 ## How it works
 
@@ -155,8 +191,9 @@ The panel underneath shows both states and the exact changes the target needs.
 └────────────┘                       └───────────────────────────────┘
 ```
 
-1. **Load.** For the chosen project, flagferry lists environments, features and
-   segments, then reads every flag in every environment (in parallel) through
+1. **Load.** For the chosen project, flagferry lists environments, features,
+   segments and each environment's experiments, then reads every flag in every
+   environment (in parallel) through
    Flagsmith's flag endpoint `GET /api/__future__/environments/{env}/features/{id}/`,
    which returns the environment default *and* every segment override with its
    priority and A/B weights in one response.
@@ -168,7 +205,8 @@ The panel underneath shows both states and the exact changes the target needs.
 4. **Promote**, for each flag:
    - **preview** the exact changes and ask (non-interactive runs must pass `--yes`)
    - **back up** the target's current state to `~/.flagferry/backups/*.yaml`
-   - **stale check:** re-read the target and refuse if someone changed it since the preview
+   - **stale check:** re-read the target and refuse if someone changed it, or started
+     an experiment on it, since the preview
    - **atomic write:** one `PUT` that replaces the flag (default + overrides) inside a
      single database transaction. Overrides that shouldn't exist are removed. It
      works with both v1 and v2 feature versioning.
@@ -180,12 +218,20 @@ The panel underneath shows both states and the exact changes the target needs.
 - **Self-hosted Flagsmith** (`demo/docker-compose.yml`, Flagsmith 2.295.2 + Postgres)
   is both the development target and the demo. A seed script uses Flagsmith's own
   APIs to create a user, organisation, project, three environments, four segments,
-  nine features (standard, multivariate and typed values) and an Admin API key.
+  nine features (standard, multivariate and typed values), an experiment and an
+  Admin API key.
 - The **Admin API** (`Api-Key` auth with an organisation key) lists projects,
   environments, features (with multivariate options) and segments.
 - The **flag API** (`/api/__future__/…/features/{id}/`) is the core: `GET` to read a
   flag's whole configuration, `PUT` to replace it atomically. flagferry relies on
   its replace semantics, its transaction and its handling of versioned environments.
+- **Experimentation** (`EXPERIMENTATION_ENABLED`, with the Flagsmith database as the
+  warehouse) runs the demo's A/B test in Staging. The seed creates a metric and an
+  experiment, asks Flagsmith which version each of 800 simulated shoppers sees
+  (through the SDK's identities endpoint) and sends their exposures and checkouts
+  to `/api/v1/events/`. `make demo-experiment-end` reads the results Flagsmith
+  computes and ends the experiment with the winner. flagferry reads
+  `/api/v1/environments/{env}/experiments/` to keep away from flags in an experiment.
 - Behaviour was verified against a live instance, including the API's edge cases
   (variants must be *omitted* on standard flags, `null` clears a value, priorities
   aren't renumbered).
