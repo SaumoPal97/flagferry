@@ -70,3 +70,13 @@ func TestUsageErrorsExitTwo(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, errOut.String())
 	}
 }
+
+func TestHelpNeverPrintsTheAPIKey(t *testing.T) {
+	t.Setenv("FLAGSMITH_API_KEY", "super-secret-key")
+	var out, errOut bytes.Buffer
+	Execute(context.Background(), []string{"--help"}, &out, &errOut)
+	Execute(context.Background(), []string{"promote", "--help"}, &out, &errOut)
+	if strings.Contains(out.String()+errOut.String(), "super-secret-key") {
+		t.Fatal("help output leaked FLAGSMITH_API_KEY")
+	}
+}

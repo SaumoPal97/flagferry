@@ -98,9 +98,11 @@ Configuration (flags or environment variables, same names as the official CLI):
 	root.SetErr(stderr)
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&opts.apiURL, "api-url", os.Getenv("FLAGSMITH_API_URL"), "Flagsmith URL (env FLAGSMITH_API_URL)")
-	pf.StringVar(&opts.apiKey, "api-key", os.Getenv("FLAGSMITH_API_KEY"), "organisation Admin API key (env FLAGSMITH_API_KEY)")
-	pf.StringVarP(&opts.project, "project", "p", os.Getenv("FLAGFERRY_PROJECT"), "project name or id (optional if the key sees one project)")
+	// Defaults are resolved from the environment at run time (see resolve), never
+	// shown as flag defaults: --help must not print the API key.
+	pf.StringVar(&opts.apiURL, "api-url", "", "Flagsmith URL (env FLAGSMITH_API_URL, default "+flagsmith.DefaultBaseURL+")")
+	pf.StringVar(&opts.apiKey, "api-key", "", "organisation Admin API key (env FLAGSMITH_API_KEY)")
+	pf.StringVarP(&opts.project, "project", "p", "", "project name or id; optional if the key sees one project (env FLAGFERRY_PROJECT)")
 	pf.StringSliceVarP(&opts.envs, "envs", "e", nil, "environments to show, in order (default: all, oldest first)")
 	pf.BoolVar(&opts.noColor, "no-color", os.Getenv("NO_COLOR") != "", "disable colours")
 
@@ -115,8 +117,22 @@ Configuration (flags or environment variables, same names as the official CLI):
 	return root
 }
 
+// resolve fills unset options from environment variables.
+func (o *options) resolve() {
+	if o.apiURL == "" {
+		o.apiURL = os.Getenv("FLAGSMITH_API_URL")
+	}
+	if o.apiKey == "" {
+		o.apiKey = os.Getenv("FLAGSMITH_API_KEY")
+	}
+	if o.project == "" {
+		o.project = os.Getenv("FLAGFERRY_PROJECT")
+	}
+}
+
 // open connects and loads the project's catalog (not the flags).
 func (o *options) open(ctx context.Context) (*workspace.Workspace, error) {
+	o.resolve()
 	client, err := flagsmith.New(o.apiURL, o.apiKey, flagsmith.WithUserAgent("flagferry/"+version))
 	if err != nil {
 		return nil, err
