@@ -175,3 +175,96 @@ func TestSlugMakesNamesSafeForFiles(t *testing.T) {
 		t.Errorf("Slug = %q", got)
 	}
 }
+
+func TestPromotingIntoAnEnvironmentRunningAnExperimentIsRefused(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+	w, dev, stg := loaded(t, srv, "Development", "Staging")
+
+	// When
+	plan := Between(w, "pricing_page_experiment", dev, stg)
+	res := Apply(context.Background(), w, []*Plan{plan})[0]
+
+	// Then
+	var expErr *ExperimentError
+	if !errors.As(plan.Err, &expErr) || expErr.Source || res.Applied || srv.Puts() != 0 {
+		t.Fatalf("plan err %v, result %+v after %d writes", plan.Err, res, srv.Puts())
+	}
+	if want := `Staging is running the experiment "Annual or monthly first" on this flag: changing the flag there now would spoil the results`; !strings.Contains(plan.Err.Error(), want) {
+		t.Errorf("err = %q, want it to contain %q", plan.Err, want)
+	}
+}
+
+func TestPromotingOutOfAnEnvironmentRunningAnExperimentIsRefused(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+	w, stg, prod := loaded(t, srv, "Staging", "Production")
+
+	// When
+	plan := Between(w, "pricing_page_experiment", stg, prod)
+
+	// Then
+	var expErr *ExperimentError
+	if !errors.As(plan.Err, &expErr) || !expErr.Source || !strings.Contains(plan.Err.Error(), "then promote the winner") {
+		t.Fatalf("plan err %v", plan.Err)
+	}
+}
+
+func TestAnExperimentStartedAfterThePreviewStopsTheWrite(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	w, dev, prod := loaded(t, srv, "Development", "Production")
+	plan := Between(w, "pricing_page_experiment", dev, prod)
+	srv.StartExperiment(flagsmithtest.Prod, flagsmithtest.Pricing, "Annual or monthly first")
+
+	// When
+	res := Apply(context.Background(), w, []*Plan{plan})[0]
+
+	// Then
+	if !errors.Is(res.Err, ErrExperiment) || res.Applied || srv.Puts() != 0 {
+		t.Fatalf("result %+v after %d writes", res, srv.Puts())
+	}
+}
+
+func TestTheWinnerOfAFinishedExperimentPromotesLikeAnyFlag(t *testing.T) {
+	// Given
+	srv := flagsmithtest.New(t)
+	srv.StartExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, "Annual or monthly first")
+	srv.EndExperiment(flagsmithtest.Stg, flagsmithtest.Pricing, flagsmithtest.AnnualFirst)
+	w, stg, prod := loaded(t, srv, "Staging", "Production")
+
+	// When
+	plan := Between(w, "pricing_page_experiment", stg, prod)
+	res := Apply(context.Background(), w, []*Plan{plan})[0]
+
+	// Then
+	if res.Err != nil || !res.Verified {
+		t.Fatalf("result %+v", res)
+	}
+	got := srv.Flag(flagsmithtest.Prod, flagsmithtest.Pricing).EnvironmentDefault
+	if !got.Enabled || len(got.Variants) != 2 || got.Variants[0] != (flagsmith.Variant{ID: flagsmithtest.AnnualFirst, Weight: 100}) {
+		t.Errorf("Production serves %+v, want annual_first at 100%%", got)
+	}
+}
+
+// loaded opens the fake Demo Shop with every flag of the named environments loaded.
+func loaded(t *testing.T, srv *flagsmithtest.Server, envs ...string) (*workspace.Workspace, flagsmith.Environment, flagsmith.Environment) {
+	t.Helper()
+	client, err := flagsmith.New(srv.URL, flagsmithtest.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := workspace.Open(context.Background(), client, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SelectEnvs(envs); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.LoadFlags(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	return w, w.Envs[0], w.Envs[1]
+}

@@ -24,8 +24,9 @@ type Workspace struct {
 
 	all []flagsmith.Environment // every environment of the project
 
-	mu    sync.RWMutex
-	flags map[string]map[string]*model.Flag // env api key → feature name → flag
+	mu          sync.RWMutex
+	flags       map[string]map[string]*model.Flag          // env api key → feature name → flag
+	experiments map[string]map[string]flagsmith.Experiment // env api key → feature name → active experiment
 }
 
 // Open resolves the project (by name or id; optional when only one exists),
@@ -69,6 +70,8 @@ func New(c *flagsmith.Client, catalog *Catalog, envs []flagsmith.Environment) *W
 		Envs:    append([]flagsmith.Environment(nil), envs...),
 		all:     envs,
 		flags:   map[string]map[string]*model.Flag{},
+
+		experiments: map[string]map[string]flagsmith.Experiment{},
 	}
 }
 
@@ -149,8 +152,22 @@ func (w *Workspace) allEnvs() []flagsmith.Environment {
 }
 
 // LoadFlags fetches every feature's state in every selected environment,
-// concurrently. progress, if set, is called after each flag.
+// concurrently, after the environments' running experiments. progress, if
+// set, is called after each flag.
 func (w *Workspace) LoadFlags(ctx context.Context, progress func(done, total int)) error {
+	eg, ectx := errgroup.WithContext(ctx)
+	for _, env := range w.Envs {
+		eg.Go(func() error {
+			if err := w.RefreshExperiments(ectx, env); err != nil {
+				return fmt.Errorf("%s experiments: %w", env.Name, err)
+			}
+			return nil
+		})
+	}
+	if err := eg.Wait(); err != nil {
+		return err
+	}
+
 	features := w.Catalog.Features()
 	total := len(features) * len(w.Envs)
 	var (
@@ -188,8 +205,53 @@ func (w *Workspace) RefreshFlag(ctx context.Context, env flagsmith.Environment, 
 	if err != nil {
 		return err
 	}
-	w.SetFlag(env, w.Catalog.ToModel(feature, raw))
+	w.SetFlag(env, w.ToModel(env, feature, raw))
 	return nil
+}
+
+// ToModel converts a flag read from an environment into the model. While an
+// experiment runs on the flag there, the override on its hidden rollout
+// segment is left out: it belongs to the experiment, not to the flag's
+// configuration, and Flagsmith keeps it whatever flagferry writes.
+func (w *Workspace) ToModel(env flagsmith.Environment, feature flagsmith.Feature, raw *flagsmith.Flag) *model.Flag {
+	if _, ok := w.Experiment(env, feature.Name); ok {
+		own := *raw
+		own.SegmentOverrides = nil
+		for _, o := range raw.SegmentOverrides {
+			if w.Catalog.KnownSegment(o.Segment.ID) {
+				own.SegmentOverrides = append(own.SegmentOverrides, o)
+			}
+		}
+		raw = &own
+	}
+	return w.Catalog.ToModel(feature, raw)
+}
+
+// RefreshExperiments re-reads which flags have an active experiment in an
+// environment.
+func (w *Workspace) RefreshExperiments(ctx context.Context, env flagsmith.Environment) error {
+	exps, err := w.Client.ListExperiments(ctx, env.APIKey)
+	if err != nil {
+		return err
+	}
+	active := map[string]flagsmith.Experiment{}
+	for _, e := range exps {
+		if e.Active() {
+			active[e.Feature.Name] = e
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.experiments[env.APIKey] = active
+	return nil
+}
+
+// Experiment returns the active experiment on a flag in an environment, if any.
+func (w *Workspace) Experiment(env flagsmith.Environment, feature string) (flagsmith.Experiment, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	e, ok := w.experiments[env.APIKey][feature]
+	return e, ok
 }
 
 // SetFlag stores a flag state for an environment.

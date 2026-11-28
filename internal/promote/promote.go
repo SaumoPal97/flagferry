@@ -17,6 +17,41 @@ import (
 // ErrStale means the target changed between preview and apply.
 var ErrStale = errors.New("target flag changed since the preview — re-run to see the new diff")
 
+// ErrExperiment is wrapped by every ExperimentError.
+var ErrExperiment = errors.New("flag is in an experiment")
+
+// ExperimentError means a flag cannot be promoted because an experiment
+// manages it in the source or target environment.
+type ExperimentError struct {
+	Feature    string
+	Env        string
+	Experiment flagsmith.Experiment
+	Source     bool // the experiment is in the source environment
+}
+
+func (e *ExperimentError) Error() string {
+	where := fmt.Sprintf("%s is running the experiment %q on this flag", e.Env, e.Experiment.Name)
+	switch e.Experiment.Status {
+	case flagsmith.ExperimentPaused:
+		where = fmt.Sprintf("%s has the paused experiment %q on this flag", e.Env, e.Experiment.Name)
+	case flagsmith.ExperimentCreated:
+		where = fmt.Sprintf("%s has the experiment %q, not started yet, on this flag", e.Env, e.Experiment.Name)
+	}
+	if e.Source {
+		return where + ", so it serves the experiment's split, not the flag's own configuration. End the experiment in Flagsmith first, then promote the winner"
+	}
+	return where + ": changing the flag there now would spoil the results. End the experiment in Flagsmith first"
+}
+
+func (e *ExperimentError) Unwrap() error { return ErrExperiment }
+
+func experimentErr(w *workspace.Workspace, feature string, env flagsmith.Environment, source bool) error {
+	if exp, ok := w.Experiment(env, feature); ok {
+		return &ExperimentError{Feature: feature, Env: env.Name, Experiment: exp, Source: source}
+	}
+	return nil
+}
+
 // Plan is what promoting one flag into one environment would do.
 type Plan struct {
 	Feature string
@@ -39,6 +74,9 @@ func Between(w *workspace.Workspace, feature string, from, to flagsmith.Environm
 	if from.APIKey == to.APIKey {
 		return &Plan{Feature: feature, Source: from.Name, Target: to, Err: fmt.Errorf("source and target are both %q", to.Name)}
 	}
+	if err := experimentErr(w, feature, from, true); err != nil {
+		return &Plan{Feature: feature, Source: from.Name, Target: to, Err: err}
+	}
 	desired := w.Flag(from, feature)
 	if desired == nil {
 		return &Plan{Feature: feature, Source: from.Name, Target: to, Err: fmt.Errorf("flag %q not loaded for %s", feature, from.Name)}
@@ -49,6 +87,9 @@ func Between(w *workspace.Workspace, feature string, from, to flagsmith.Environm
 // To plans making the target environment serve exactly the desired flag.
 func To(w *workspace.Workspace, desired *model.Flag, source string, to flagsmith.Environment) *Plan {
 	p := &Plan{Feature: desired.Feature, Source: source, Target: to, Desired: desired, Current: w.Flag(to, desired.Feature)}
+	if p.Err = experimentErr(w, desired.Feature, to, false); p.Err != nil {
+		return p
+	}
 	feature, body, err := w.Catalog.ToAPI(desired)
 	if err != nil {
 		p.Err = err
@@ -93,16 +134,23 @@ func applyOne(ctx context.Context, w *workspace.Workspace, p *Plan) Result {
 		return r
 	}
 
-	// Optimistic concurrency: make sure nobody edited the target since the
-	// user looked at the preview.
+	// Optimistic concurrency: make sure nobody started an experiment on the
+	// flag or edited it in the target since the user looked at the preview.
+	if err := w.RefreshExperiments(ctx, p.Target); err != nil {
+		r.Err = err
+		return r
+	}
+	if r.Err = experimentErr(w, p.Feature, p.Target, false); r.Err != nil {
+		return r
+	}
 	live, err := w.Client.GetFlag(ctx, p.Target.APIKey, p.featureID)
 	if err != nil {
 		r.Err = err
 		return r
 	}
 	feature, _ := w.Catalog.Feature(p.Feature)
-	if !diff.Equal(w.Catalog.ToModel(feature, live), p.Current) {
-		w.SetFlag(p.Target, w.Catalog.ToModel(feature, live))
+	if !diff.Equal(w.ToModel(p.Target, feature, live), p.Current) {
+		w.SetFlag(p.Target, w.ToModel(p.Target, feature, live))
 		r.Err = ErrStale
 		return r
 	}
@@ -116,7 +164,7 @@ func applyOne(ctx context.Context, w *workspace.Workspace, p *Plan) Result {
 
 	// Verify with a fresh read rather than trusting the PUT response.
 	if err := w.RefreshFlag(ctx, p.Target, p.Feature); err != nil {
-		w.SetFlag(p.Target, w.Catalog.ToModel(feature, written))
+		w.SetFlag(p.Target, w.ToModel(p.Target, feature, written))
 		r.Err = fmt.Errorf("applied, but could not read it back: %w", err)
 		return r
 	}

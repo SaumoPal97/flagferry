@@ -35,6 +35,11 @@ const (
 
 	AnnualFirst  = 101
 	MonthlyFirst = 102
+
+	// RolloutSegment is the hidden segment an experiment serves its split
+	// through. Like Flagsmith's system segments, it is not in the project's
+	// segment list.
+	RolloutSegment = 90
 )
 
 // Seeded environment keys, in creation order.
@@ -55,13 +60,19 @@ type Server struct {
 	segments []flagsmith.Segment
 	flags    map[string]flagsmith.Flag // "envKey/featureID"
 	puts     int
+
+	experiments map[string][]flagsmith.Experiment // envKey → experiments
+
+	// ExperimentationOff makes the experiments endpoint answer 403, as
+	// Flagsmith does when Experimentation is turned off.
+	ExperimentationOff bool
 }
 
 // New starts a fake Flagsmith seeded with the Demo Shop project; it is closed
 // when the test ends.
 func New(t testing.TB) *Server {
 	t.Helper()
-	s := &Server{flags: map[string]flagsmith.Flag{}}
+	s := &Server{flags: map[string]flagsmith.Flag{}, experiments: map[string][]flagsmith.Experiment{}}
 	s.seed()
 	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
@@ -94,6 +105,71 @@ func (s *Server) AddProject(id int, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.projects = append(s.projects, flagsmith.Project{ID: id, Name: name, Organisation: 1})
+}
+
+// StartExperiment starts an experiment on a multivariate feature, as
+// Flagsmith does: the default's variant weights drop to 0 (everyone outside
+// the experiment gets control) and the split moves to an override on the
+// hidden rollout segment.
+func (s *Server) StartExperiment(envKey string, featureID int, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := flagKey(envKey, featureID)
+	f := s.flags[k]
+	rollout := override(RolloutSegment, len(f.SegmentOverrides), true, f.EnvironmentDefault.Value)
+	rollout.Variants = f.EnvironmentDefault.Variants
+	f.EnvironmentDefault.Variants = nil
+	for _, v := range rollout.Variants {
+		f.EnvironmentDefault.Variants = append(f.EnvironmentDefault.Variants, flagsmith.Variant{ID: v.ID})
+	}
+	f.SegmentOverrides = append(append([]flagsmith.SegmentOverride(nil), f.SegmentOverrides...), rollout)
+	s.flags[k] = f
+	s.experiments[envKey] = append(s.experiments[envKey], flagsmith.Experiment{
+		ID: len(s.experiments[envKey]) + 1, Name: name, Status: flagsmith.ExperimentRunning,
+		Feature: flagsmith.ExperimentFeature{ID: featureID, Name: s.featureName(featureID)},
+	})
+}
+
+// EndExperiment completes a feature's experiment and rolls the winning
+// variant out to everyone, as Flagsmith does.
+func (s *Server) EndExperiment(envKey string, featureID, winner int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, e := range s.experiments[envKey] {
+		if e.Feature.ID == featureID {
+			s.experiments[envKey][i].Status = flagsmith.ExperimentCompleted
+		}
+	}
+	k := flagKey(envKey, featureID)
+	f := s.flags[k]
+	f.EnvironmentDefault.Enabled = true
+	for i, v := range f.EnvironmentDefault.Variants {
+		f.EnvironmentDefault.Variants[i].Weight = 0
+		if v.ID == winner {
+			f.EnvironmentDefault.Variants[i].Weight = 100
+		}
+	}
+	f.SegmentOverrides = withoutSystem(f.SegmentOverrides)
+	s.flags[k] = f
+}
+
+func (s *Server) featureName(id int) string {
+	for _, ft := range s.features {
+		if ft.ID == id {
+			return ft.Name
+		}
+	}
+	return ""
+}
+
+func withoutSystem(overrides []flagsmith.SegmentOverride) []flagsmith.SegmentOverride {
+	out := []flagsmith.SegmentOverride{}
+	for _, o := range overrides {
+		if o.Segment.ID != RolloutSegment {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 func flagKey(envKey string, featureID int) string { return envKey + "/" + strconv.Itoa(featureID) }
@@ -200,6 +276,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, page(byProject(parts[3], s.segments)))
 	case len(parts) == 6 && parts[1] == "__future__" && parts[2] == "environments" && parts[4] == "features":
 		s.serveFlag(w, r, parts[3], parts[5])
+	case len(parts) == 5 && parts[2] == "environments" && parts[4] == "experiments":
+		if s.ExperimentationOff {
+			reply(w, http.StatusForbidden, map[string]string{"detail": "You do not have permission to perform this action."})
+			return
+		}
+		reply(w, http.StatusOK, page(append([]flagsmith.Experiment{}, s.experiments[parts[3]]...)))
 	default:
 		reply(w, http.StatusNotFound, map[string]string{"detail": "Not found."})
 	}
@@ -232,6 +314,12 @@ func (s *Server) serveFlag(w http.ResponseWriter, r *http.Request, envKey, featu
 		if msg := s.validate(id, body); msg != "" {
 			reply(w, http.StatusBadRequest, map[string][]string{"non_field_errors": {msg}})
 			return
+		}
+		// Replacing keeps the overrides Flagsmith manages itself.
+		for _, o := range current.SegmentOverrides {
+			if o.Segment.ID == RolloutSegment {
+				body.SegmentOverrides = append(body.SegmentOverrides, o)
+			}
 		}
 		s.flags[k] = body
 		s.puts++

@@ -51,6 +51,14 @@ func (c *Catalog) Feature(name string) (flagsmith.Feature, bool) {
 	return f, ok
 }
 
+// KnownSegment reports whether a segment id is one of the project's own
+// segments. Flagsmith leaves the segments it manages itself, such as an
+// experiment's rollout segment, out of the project's list.
+func (c *Catalog) KnownSegment(id int) bool {
+	_, ok := c.segmentName[id]
+	return ok
+}
+
 // segmentID resolves a segment name for a feature. Project-wide segments and
 // segments scoped to this feature qualify; anything else is ambiguous.
 func (c *Catalog) segmentID(name string, featureID int) (int, error) {
