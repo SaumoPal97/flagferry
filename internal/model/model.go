@@ -126,3 +126,32 @@ func (f *Flag) Override(segment string) (Override, bool) {
 	}
 	return Override{}, false
 }
+
+// Brief is a compact one-line summary of a flag, e.g. `ON "v2" A/B +3 seg`.
+func Brief(f *Flag) string {
+	if f == nil {
+		return "?"
+	}
+	parts := []string{"OFF"}
+	if f.Default.Enabled {
+		parts[0] = "ON"
+	}
+	if v := f.Default.Value; v != nil && !(v.Type == TypeString && v.Raw == "") {
+		parts = append(parts, truncate(Format(v), 18))
+	}
+	if len(f.Default.Variants) > 0 {
+		parts = append(parts, "A/B")
+	}
+	if n := len(f.Overrides); n > 0 {
+		parts = append(parts, fmt.Sprintf("+%d seg", n))
+	}
+	return strings.Join(parts, " ")
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}

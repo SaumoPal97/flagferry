@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
@@ -88,33 +87,7 @@ func describe(c diff.Change, p palette) string {
 }
 
 // cell is the compact one-line summary used in the environment grid.
-func cell(f *model.Flag) string {
-	if f == nil {
-		return "?"
-	}
-	parts := []string{"OFF"}
-	if f.Default.Enabled {
-		parts[0] = "ON"
-	}
-	if f.Default.Value != nil && !(f.Default.Value.Type == model.TypeString && f.Default.Value.Raw == "") {
-		parts = append(parts, truncate(model.Format(f.Default.Value), 18))
-	}
-	if len(f.Default.Variants) > 0 {
-		parts = append(parts, "A/B")
-	}
-	if n := len(f.Overrides); n > 0 {
-		parts = append(parts, fmt.Sprintf("+%d seg", n))
-	}
-	return strings.Join(parts, " ")
-}
-
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n-1]) + "…"
-}
+func cell(f *model.Flag) string { return model.Brief(f) }
 
 func plural(n int, word string) string {
 	if n == 1 {
