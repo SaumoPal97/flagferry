@@ -45,6 +45,13 @@ opened on **Demo Shop → Production → new_checkout → Segment overrides**.
 - Move to the Production column and press `s` (Production becomes the source), then
   go to `holiday_sale_banner` → Development and `p`, `y`: the hotfix is back-ported.
 
+## 5b. Toggle and edit (about 15 s)
+
+- Move to `dark_mode` → Production and press `t`: preview "Turn dark_mode off in
+  Production?", then `y`. The cell turns yellow `≠ OFF`.
+- On `search_results_limit` → Production press `e`, type `35`, Enter, `y`: the value
+  is written as a number, verified, with an undo command.
+
 ## 6. Undo, Git and CI (2:05–2:30)
 
 - Paste the undo command from the status line: Production is back as it was.

@@ -11,9 +11,11 @@ configuration in Staging, then Production. In Flagsmith today that means
 re-creating every override by hand, in every environment, and hoping you didn't
 miss one.
 
-flagferry shows you exactly where your environments disagree and copies a
-flag's full configuration from one environment to another, with a preview,
-an atomic write, verification and one-command undo. It's built for
+flagferry is a terminal dashboard for your flags across every environment. It
+shows you exactly where your environments disagree, copies a flag's full
+configuration from one environment to another, and lets you turn a flag on or
+off or change its value in any environment. Every change gets a preview, an
+atomic write, verification and one-command undo. It's built for
 **self-hosted Flagsmith** and works with Flagsmith Cloud too.
 
 ```
@@ -108,7 +110,7 @@ The variable names are the same ones the official Flagsmith CLI uses. Requires
 
 | Command | What it does |
 |---|---|
-| `flagferry` / `flagferry ui` | Interactive grid. Pick source and target, see the differences, mark flags, promote. |
+| `flagferry` / `flagferry ui` | Interactive dashboard. See every flag in every environment, toggle or edit a flag, compare and promote. |
 | `flagferry diff [flag…]` | Grid of every flag in every environment, or a change-by-change list for the named flags. `--from`, `--to`, `--json`, `--only-drift`, `--fail-on-drift` |
 | `flagferry promote <flag…> --to <env>` | Copy flags' full configuration. `--from` defaults to the environment created just before `--to`. `--all` promotes every flag that differs. `--dry-run`, `--yes` |
 | `flagferry export --env <env> [flag…]` | Save flags to a YAML manifest (`-o file`). |
@@ -129,8 +131,13 @@ Exit codes: `0` ok · `1` drift found (`--fail-on-drift`, `check`) · `2` error.
 | `s` | make the target column the source (★). Every cell is compared with it |
 | `space` / `a` | mark a flag / mark every flag that differs in the target |
 | `p` | promote marked flags (or the current one): preview, then `y` to apply |
+| `t` | turn the current flag on or off in the target environment |
+| `e` | edit the current flag's value in the target environment (it keeps its type) |
 | `f` | show only flags that differ somewhere |
 | `r` / `?` / `q` | reload / help / quit |
+
+Toggling and editing write the same way a promotion does: preview, backup,
+stale check, atomic write and read-back.
 
 Cells read `= …` when they match the source and a yellow `≠ …` when they don't.
 The panel underneath shows both states and the exact changes the target needs.
