@@ -8,6 +8,7 @@ import (
 
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
 	"github.com/SaumoPal97/flagferry/internal/model"
+	"github.com/SaumoPal97/flagferry/internal/promote"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
 
@@ -34,7 +35,7 @@ func TestCell(t *testing.T) {
 }
 
 func TestSlugAndGrammar(t *testing.T) {
-	if got := slug(" Demo Shop / Prod "); got != "demo-shop---prod" {
+	if got := promote.Slug(" Demo Shop / Prod "); got != "demo-shop---prod" {
 		t.Errorf("slug = %q", got)
 	}
 	if differ(1) != "1 flag differs" || differ(3) != "3 flags differ" {

@@ -7,15 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/SaumoPal97/flagferry/internal/flagsmith"
-	"github.com/SaumoPal97/flagferry/internal/manifest"
-	"github.com/SaumoPal97/flagferry/internal/model"
 	"github.com/SaumoPal97/flagferry/internal/promote"
 	"github.com/SaumoPal97/flagferry/internal/workspace"
 )
@@ -36,12 +33,7 @@ func (o *writeOpts) register(cmd *cobra.Command) {
 	f.StringVar(&o.backupDir, "backup-dir", defaultBackupDir(), "where to save previous states for undo")
 }
 
-func defaultBackupDir() string {
-	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".flagferry", "backups")
-	}
-	return ".flagferry-backups"
-}
+func defaultBackupDir() string { return promote.DefaultBackupDir() }
 
 // printPlans shows what each plan would do and returns how many will write.
 func printPlans(out io.Writer, p palette, plans []*promote.Plan) (writes, failures int) {
@@ -93,7 +85,7 @@ func applyPlans(cmd *cobra.Command, w *workspace.Workspace, plans []*promote.Pla
 	}
 
 	if !o.noBackup {
-		path, err := writeBackup(w, plans, target, o.backupDir)
+		path, err := promote.SaveBackup(w.Catalog.Project.Name, target, plans, o.backupDir, time.Now())
 		if err != nil {
 			return fmt.Errorf("saving backup before writing (use --no-backup to skip): %w", err)
 		}
@@ -140,42 +132,6 @@ func confirm(cmd *cobra.Command, question string) (bool, error) {
 	}
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes", nil
-}
-
-// writeBackup saves the current target state of every flag about to change
-// as a manifest that `flagferry import` can restore.
-func writeBackup(w *workspace.Workspace, plans []*promote.Plan, target flagsmith.Environment, dir string) (string, error) {
-	var flags []*model.Flag
-	for _, pl := range plans {
-		if pl.Err == nil && !pl.NoOp() && pl.Current != nil {
-			flags = append(flags, pl.Current)
-		}
-	}
-	now := time.Now()
-	data, err := manifest.Marshal(manifest.FromFlags(w.Catalog.Project.Name, target.Name, flags, now))
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := fmt.Sprintf("%s-%s-%s.yaml", now.Format("20060102-150405"), slug(w.Catalog.Project.Name), slug(target.Name))
-	path := filepath.Join(dir, name)
-	return path, os.WriteFile(path, data, 0o644)
-}
-
-func slug(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('-')
-		}
-	}
-	return strings.Trim(b.String(), "-")
 }
 
 // loadOnly loads the workspace for the given environments only.
