@@ -1,0 +1,78 @@
+# Self-hosted Flagsmith + demo data for flagferry.
+#
+#   docker compose -f demo/docker-compose.yml up -d
+#
+# Dashboard: http://localhost:8000   (login: demo@flagferry.dev / Ferry-Demo-2026!)
+# The seed container writes an Admin API key to demo/out/flagferry.env
+#
+# Based on Flagsmith's official docker-compose.yml, trimmed to what the demo needs.
+
+x-flagsmith-env: &flagsmith-env
+  DATABASE_URL: postgresql://postgres:password@postgres:5432/flagsmith
+  ENVIRONMENT: production
+  DJANGO_ALLOWED_HOSTS: '*'
+  FLAGSMITH_DOMAIN: localhost:${FLAGSMITH_PORT:-8000}
+  DJANGO_SECRET_KEY: flagferry-demo-not-secret
+  USE_POSTGRES_FOR_ANALYTICS: 'true'
+
+x-flagsmith-image: &flagsmith-image
+  image: docker.flagsmith.com/flagsmith/flagsmith:${FLAGSMITH_VERSION:-2.295.2}
+  platform: ${FLAGSMITH_PLATFORM:-linux/amd64}
+
+volumes:
+  pgdata:
+
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: flagsmith
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -d flagsmith -U postgres']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 10s
+
+  migrate-db:
+    <<: *flagsmith-image
+    command: [migrate]
+    environment:
+      <<: *flagsmith-env
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  flagsmith:
+    <<: *flagsmith-image
+    restart: unless-stopped
+    command: [serve]
+    environment:
+      <<: *flagsmith-env
+    ports:
+      - ${FLAGSMITH_PORT:-8000}:8000
+    depends_on:
+      migrate-db:
+        condition: service_completed_successfully
+
+  # One-shot: creates a demo user, organisation, the "Demo Shop" project with
+  # Development / Staging / Production drifted apart, and an Admin API key.
+  seed:
+    <<: *flagsmith-image
+    entrypoint: [python, /seed/seed.py]
+    environment:
+      FLAGSMITH_URL: http://flagsmith:8000
+      PUBLIC_API_URL: http://localhost:${FLAGSMITH_PORT:-8000}
+    volumes:
+      - ./seed:/seed:ro
+      - ./out:/out
+    restart: 'no'
+    depends_on:
+      flagsmith:
+        condition: service_started
