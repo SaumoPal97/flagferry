@@ -65,6 +65,9 @@ services:
   # Development / Staging / Production drifted apart, and an Admin API key.
   seed:
     <<: *flagsmith-image
+    # Root so it can write to the bind-mounted ./out on Linux hosts, where Docker
+    # creates that folder owned by root and the image runs as an unprivileged user.
+    user: root
     entrypoint: [python, /seed/seed.py]
     environment:
       FLAGSMITH_URL: http://flagsmith:8000
