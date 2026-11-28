@@ -436,7 +436,7 @@ func TestImportRefusesManifestsThatDontMatchTheProject(t *testing.T) {
 		"unknown feature": {[]string{"import", unknown, "--env", "Production", "--yes"}, "1 flag could not be planned"},
 		"invalid file":    {[]string{"check", invalid, "--env", "Production"}, "field colour not found"},
 		"missing env":     {[]string{"import", unknown}, "--env is required"},
-		"missing file":    {[]string{"check", filepath.Join(dir, "missing.yaml"), "--env", "Production"}, "no such file"},
+		"missing file":    {[]string{"check", filepath.Join(dir, "missing.yaml"), "--env", "Production"}, "missing.yaml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// When
