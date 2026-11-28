@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" width="96" alt="flagferry logo"></p>
+
 # flagferry
 
 [![Build and Test](https://github.com/SaumoPal97/flagferry/actions/workflows/pull-request.yml/badge.svg)](https://github.com/SaumoPal97/flagferry/actions/workflows/pull-request.yml)
@@ -51,9 +53,14 @@ Undo with: flagferry import ~/.flagferry/backups/20261128-101500-demo-shop-produ
 Moving a flag's configuration between environments is one of the longest-standing
 requests in Flagsmith's tracker:
 
-- [Flagsmith#542](https://github.com/Flagsmith/flagsmith/issues/542): *Compare environments: apply feature(s) from one environment to another* (open since 2021)
+- [Flagsmith#542](https://github.com/Flagsmith/flagsmith/issues/542): *Compare environments: apply feature(s) from one environment to another* (open since 2021; [#541](https://github.com/Flagsmith/flagsmith/issues/541), *Copy feature from 1 environment to another*, asked the same the same day)
 - [Flagsmith#7072](https://github.com/Flagsmith/flagsmith/issues/7072): *Export/import single feature configurations for cross-environment migration* ("our developers are seriously struggling")
 - [Flagsmith#1472](https://github.com/Flagsmith/flagsmith/issues/1472): *Sync segment overrides across all environments*
+
+Flagsmith's own answer, Release Pipelines, is a closed beta whose epics
+([#5486](https://github.com/Flagsmith/flagsmith/issues/5486),
+[#5757](https://github.com/Flagsmith/flagsmith/issues/5757)) were closed as not
+planned in November 2026.
 
 Comparing A/B tests is subtle too. Until mid-2026 Flagsmith's own compare view
 didn't notice when two environments split a flag's variants differently
@@ -69,7 +76,7 @@ What exists today (checked against Flagsmith 2.295 and flagsmith-cli 2.0):
 | Dashboard "Compare environments" | ✓ | ✗ | view only |
 | `flagsmith environment clone` | ✗ | ✗ (creates a *new* env) | ✓ |
 | Feature export / import | ✗ | ✓ | ✗ (skipped) |
-| Release Pipelines | n/a | ✓ | Enterprise only |
+| Release Pipelines (closed beta) | n/a | on/off only: stages turn a flag on or off per environment | ✗ (values, weights and overrides aren't copied) |
 | **flagferry** | ✓ | ✓ | ✓ |
 
 ## Quick start: try it in 2 minutes
@@ -95,7 +102,7 @@ set -a; source demo/out/flagferry.env; set +a
 The Flagsmith dashboard is at <http://localhost:8000> (`demo@flagferry.dev` /
 `Ferry-Demo-2026!`). Open it next to flagferry to watch promotions land.
 `make demo-reset` puts the demo data back into its drifted state (with a fresh
-experiment running in Staging), and `make demo-down` removes it.
+experiment running in Production), and `make demo-down` removes it.
 
 ## Use it with your own Flagsmith
 
@@ -153,29 +160,36 @@ both states and the exact changes the target needs.
 ## A/B tests and experiments
 
 flagferry works alongside [Flagsmith Experimentation](https://docs.flagsmith.com/experimentation).
-While an experiment runs on a flag in an environment, Flagsmith manages that flag's
-split there: it sets the default's variant weights to 0 and serves the variants
-through a hidden rollout segment. Copying a configuration into that environment
-would spoil the experiment, and copying one out of it would copy the experiment's
-split instead of the flag's. So flagferry:
+Experiments run where the real users are, usually Production. While one runs on a flag,
+Flagsmith manages that flag's split there: it sets the default's variant weights to 0
+and serves the variants through a hidden rollout segment. A release that copies the
+flag from Development or Staging would overwrite that split and spoil the experiment.
+Flagsmith is still tightening which edits it blocks during a live experiment
+([Flagsmith#8766](https://github.com/Flagsmith/flagsmith/issues/8766),
+[#9164](https://github.com/Flagsmith/flagsmith/issues/9164)), so flagferry checks for
+itself:
 
-- marks the flag with `⚗` in that environment, in the grid and the interactive view,
+- it marks the flag with `⚗` in that environment, in the grid and the interactive view,
   and names the experiment in `diff` (and in `diff --json`)
-- refuses to promote, import, toggle or edit the flag there, and to promote it
-  *from* there, until the experiment ends
-- checks again right before writing, so an experiment started after the preview
+- a release holds the flag back: `promote --all` (or `a` then `p` in the interactive
+  view) promotes everything else and lists the flag as `⚗ held back`, without failing
+- promoting, importing, toggling or editing just that flag there is refused, and so is
+  promoting it *from* there, until the experiment ends
+- it checks again right before writing, so an experiment started after the preview
   still stops the write
-- leaves the experiment's rollout override out of every diff
+- it leaves the experiment's rollout override out of every diff, and `check` skips the
+  flag instead of failing CI
 
-When you end the experiment and roll out the winner, Flagsmith serves it at 100%
-in that environment, and `flagferry promote` ships it to the next one like any
-other change. The demo runs one:
+When the experiment ends and Flagsmith rolls the winner out, the winner exists only in
+that environment. Staging and Development still have the old split, so the next release
+would quietly undo it. `flagferry promote --from Production` brings them up to date.
+The demo runs the whole loop:
 
 ```sh
-make demo                  # Staging runs "Annual or monthly plan first" on 800 simulated shoppers
-./flagferry diff pricing_page_experiment   # ⚗ Staging is running the experiment …
+make demo                  # Production runs "Annual or monthly plan first" on 4,000 simulated shoppers
+./flagferry promote --all --from Development --to Production --dry-run   # ⚗ pricing_page_experiment held back
 make demo-experiment-end   # reads Flagsmith's results, ends the experiment, rolls out annual_first
-./flagferry promote pricing_page_experiment --from Staging --to Production
+./flagferry promote pricing_page_experiment --from Production --to Staging
 ```
 
 ## How it works
