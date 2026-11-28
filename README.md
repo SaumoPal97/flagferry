@@ -7,6 +7,8 @@
 
 **Diff and promote Flagsmith feature flags between environments, segment overrides and A/B weights included.**
 
+▶ **[Watch the 3-minute demo](https://youtu.be/ZIUPXuIVXWY)**
+
 You configure a flag carefully in Development: on for beta testers, a different
 value for users in India, a 34/33/33 A/B split. Now you need the *same*
 configuration in Staging, then Production. In Flagsmith today that means
