@@ -58,13 +58,18 @@ func Open(ctx context.Context, c *flagsmith.Client, projectSel string) (*Workspa
 	// Creation order is usually the promotion order (Development → … → Production).
 	sort.Slice(envs, func(i, j int) bool { return envs[i].ID < envs[j].ID })
 
+	return New(c, NewCatalog(project, features, segments), envs), nil
+}
+
+// New builds a workspace from already-loaded parts (no network calls).
+func New(c *flagsmith.Client, catalog *Catalog, envs []flagsmith.Environment) *Workspace {
 	return &Workspace{
 		Client:  c,
-		Catalog: NewCatalog(project, features, segments),
+		Catalog: catalog,
 		Envs:    append([]flagsmith.Environment(nil), envs...),
 		all:     envs,
 		flags:   map[string]map[string]*model.Flag{},
-	}, nil
+	}
 }
 
 func pickProject(projects []flagsmith.Project, sel string) (flagsmith.Project, error) {
